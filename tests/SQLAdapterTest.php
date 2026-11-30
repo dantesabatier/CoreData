@@ -79,6 +79,12 @@ final class SQLAdapterTest extends TestCase
         $qty->isOptional = true;
         $qty->minValue = 0;
 
+        $price = new AttributeDescription();
+        $price->name = "price";
+        $price->type = AttributeType::double;
+        $price->isOptional = false;
+        $price->minValue = 0;
+
         $tags = new RelationshipDescription();
         $tags->name = "tags";
         $tags->lazyDestinationEntityName = "AdapterTag";
@@ -88,7 +94,7 @@ final class SQLAdapterTest extends TestCase
         $part = new EntityDescription();
         $part->name = "AdapterPart";
         $part->managedObjectClassName = AdapterPart::class;
-        $part->properties = new ArrayClass([$sku, $qty, $tags]);
+        $part->properties = new ArrayClass([$sku, $qty, $price, $tags]);
 
         $name = new AttributeDescription();
         $name->name = "name";
@@ -215,6 +221,19 @@ final class SQLAdapterTest extends TestCase
         $statement = $this->adapter->newCreateColumnStatement($this->column("sku"));
 
         $this->assertMatchesRegularExpression("/`sku` \w+\(\d+\)/", $statement?->string ?? "");
+    }
+
+    /**
+     * A double is a bare DOUBLE. With (M,D) MariaDB bounds the column — DOUBLE(10,6) tops out at
+     * 9999.999999 — and clamps every larger value on write or on a migration that converts to it.
+     *
+     * @throws Exception
+     */
+    public function testADoubleColumnHasNoFixedPrecision(): void
+    {
+        $statement = $this->adapter->newCreateColumnStatement($this->column("price"));
+
+        $this->assertMatchesRegularExpression("/`price` DOUBLE UNSIGNED NOT NULL/", $statement?->string ?? "");
     }
 
     /**

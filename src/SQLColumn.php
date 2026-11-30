@@ -23,7 +23,7 @@ class SQLColumn extends SQLProperty
             SQLType::smallint => 6,
             SQLType::int => 11,
             SQLType::bigint => 20,
-            SQLType::decimal, SQLType::double => 10,
+            SQLType::decimal => 10,
             SQLType::binary, SQLType::char => 80,
             SQLType::varchar => 255,
             SQLType::varbinary => 9999,
@@ -33,7 +33,6 @@ class SQLColumn extends SQLProperty
     public int $scale {
         get => match ($this->sqlType) {
             SQLType::decimal => 2,
-            SQLType::double => 6,
             default => 0
         };
     }
