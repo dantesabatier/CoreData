@@ -7,6 +7,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.2.22] - 2026-11-30
+
+### Fixed
+
+- The SQL store creates a bare `DOUBLE` column for a double attribute instead of `DOUBLE(10,6)`. MariaDB clamped larger values on write, including when a migration converted a column to `DOUBLE`; the generated column now keeps the full range of the type.
+
 ## [1.2.21] - 2026-11-12
 
 ### Security
