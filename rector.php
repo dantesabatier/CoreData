@@ -72,7 +72,7 @@ try {
                 __DIR__ . "/tests/SQLStoreMigratorCompositeDerivedTest.php",
                 __DIR__ . "/tests/SQLStoreMigratorToOneRelationshipTest.php",
             ],
-        ])->withPreparedSets(deadCode: true, codeQuality: true, earlyReturn: true);
+        ])->withPreparedSets(deadCode: true, codeQuality: true);
 } catch (InvalidConfigurationException $e) {
     error_log($e->getMessage());
 }
