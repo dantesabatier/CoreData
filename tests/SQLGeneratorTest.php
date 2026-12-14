@@ -600,6 +600,34 @@ final class SQLGeneratorTest extends TestCase
         }
     }
 
+    /**
+     * The key subquery of a page closes its order with the primary key: without an ORDER BY,
+     * MariaDB split the grouped subquery per outer row and applied LIMIT and OFFSET to each
+     * object. A request that already sorts by the primary key, in either direction, keeps its
+     * own order and gets no second clause on the same column.
+     *
+     * @throws Exception
+     */
+    public function testPageKeySubqueryOrdersByThePrimaryKeyOnce(): void
+    {
+        $order = function (?ArrayClass $sortDescriptors): string {
+            $request = $this->request("GenSupplier");
+            $request->predicate = Predicate::format("parts.sku == %@", new ArrayClass(["A-1"]));
+            $request->sortDescriptors = $sortDescriptors;
+            $request->fetchLimit = 5;
+            $request->fetchOffset = 5;
+            $this->assertMatchesRegularExpression("/GROUP BY \S+ ORDER BY .*? LIMIT 5 OFFSET 5/", $string = $this->statementFor($request)->string);
+            preg_match("/GROUP BY (\S+) ORDER BY (.*?) LIMIT 5 OFFSET 5/", $string, $matches);
+            // The grouped column is the subquery's primary key, whatever alias the generator gave its table.
+            return str_replace($matches[1], "pk", $matches[2]);
+        };
+
+        $this->assertSame("pk ASC", $order(null));
+        $this->assertSame("pk DESC", $order(new ArrayClass([new SortDescriptor("objectID", false)])));
+        $this->assertSame("pk ASC", $order(new ArrayClass([new SortDescriptor("objectID", true)])));
+        $this->assertMatchesRegularExpression("/^\S+\.name ASC, pk ASC$/", $order(new ArrayClass([new SortDescriptor("name", true)])));
+    }
+
     // --- Identifier quoting ---
 
     /**
