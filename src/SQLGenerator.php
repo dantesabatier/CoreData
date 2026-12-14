@@ -1427,7 +1427,8 @@ final class SQLGenerator
         $innerRequest = new FetchRequest();
         $innerRequest->entity = $entityForFetchRequest;
         $innerRequest->predicate = $request->predicate;
-        $innerRequest->sortDescriptors = $request->sortDescriptors;
+        // The primary key closes the order. Without an ORDER BY the page is not a window of any sequence, and MariaDB splits the grouped subquery per outer row (split materialization), applying LIMIT and OFFSET to each object instead of to the result: the first page returned every object and the next ones none.
+        $innerRequest->sortDescriptors = ($request->sortDescriptors ?? new ArrayClass())->appending(new SortDescriptor(ManagedObjectObjectIDKey, true));
         $innerRequest->fetchLimit = $request->fetchLimit;
         $innerRequest->fetchOffset = $request->fetchOffset;
         $innerRequest->includesSubentities = $request->includesSubentities;

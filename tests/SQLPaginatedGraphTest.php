@@ -201,4 +201,52 @@ final class SQLPaginatedGraphTest extends SQLMigrationTestCase
 
         $this->assertSame($this->graph($this->request()), $this->graph($this->request(10)));
     }
+
+    /**
+     * Walking a result without sort descriptors in pages, the way `BatchFaultingArray` does, yields every object once.
+     *
+     * The key subquery had no ORDER BY when the request had no sort descriptors. It groups by the primary key when the predicate walks a to-many, and when the outer query reaches the root through a selective index, MariaDB split that grouped derived table per outer row (split materialization, a LATERAL DERIVED in EXPLAIN), applying LIMIT and OFFSET to each object instead of to the result: a page returned every object or none, and a batched fetch stopped after its first batch without an error.
+     *
+     * The optimizer only splits when its statistics make it worth it, hence the many shelves of which a few are fetched, the ANALYZE, and a predicate shaped like the one that failed in production: an IN over a to-one and a NONE over a to-many.
+     *
+     * @throws Exception
+     */
+    public function testPagesWithoutSortDescriptorsCoverTheResultOnce(): void
+    {
+        $context = $this->bootstrap(self::model());
+        $volumeTitles = new ArrayClass(["First", "Second", "Third"]);
+        /** @var ArrayClass<GraphShelf> $shelves */
+        $shelves = new ArrayClass();
+        foreach (range(1, 300) as $number) {
+            $shelf = new GraphShelf($context);
+            $shelf->name = sprintf("Shelf %03d", $number);
+            foreach ($volumeTitles as $volumeTitle) {
+                $volume = new GraphVolume($context);
+                $volume->title = "$shelf->name $volumeTitle";
+                $volume->setValueForKey($shelf, "shelf");
+            }
+            $shelves->append($shelf);
+        }
+        $context->save();
+        $this->pdo->query(sprintf("ANALYZE TABLE `%1\$s`.`GraphShelf`, `%1\$s`.`GraphVolume`", self::DATABASE_NAME))->fetchAll();
+        $selected = new ArrayClass($shelves->prefix(10));
+        $expected = $selected->flatMap(fn(GraphShelf $shelf): ArrayClass => $volumeTitles->map(fn(string $volumeTitle): string => "$shelf->name $volumeTitle"));
+        $request = function (int $offset) use ($selected): FetchRequest {
+            $request = GraphVolume::fetchRequest();
+            $request->predicate = Predicate::format("shelf.objectID IN %@ AND NONE shelf.volumes.title IN %@", new ArrayClass([$selected->map(fn(GraphShelf $shelf): int|string => $shelf->objectID->referenceObject), new ArrayClass(["Missing"])]));
+            $request->serialization = new Dictionary(["title" => true, "shelf" => new Dictionary(["name" => true, "volumes" => new Dictionary(["title" => true])])]);
+            $request->fetchLimit = 5;
+            $request->fetchOffset = $offset;
+            return $request;
+        };
+
+        /** @var ArrayClass<string> $titles */
+        $titles = new ArrayClass();
+        for ($offset = 0; $offset < $expected->count; $offset += 5) {
+            $titles->appendContentsOf($this->freshContext(self::model())->fetch($request($offset))->map(fn(GraphVolume $volume): string => $volume->title));
+        }
+
+        // Canonicalizing compares the titles as a multiset: a page repeating another's objects fails as surely as a page coming back empty.
+        $this->assertEqualsCanonicalizing($expected->array, $titles->array);
+    }
 }
