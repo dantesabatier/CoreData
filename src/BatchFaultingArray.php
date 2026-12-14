@@ -26,7 +26,6 @@ final class BatchFaultingArray extends ArrayClass implements Materializable
     }
     private int $fetchLimit;
     private readonly int $startOffset;
-    /** @noinspection PhpPropertyOnlyWrittenInspection */
     private int $fetchOffset {
         get => max(($this->cursor - 1) * $this->fetchLimit, 0);
     }
