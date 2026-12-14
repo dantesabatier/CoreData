@@ -7,6 +7,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.2.23] - 2026-12-14
+
+### Fixed
+
+- A paginated fetch whose serialization walks a to-many returns the page it asks for again when it has no sort descriptors. Its key subquery had no `ORDER BY`, and MariaDB split it per outer row (split materialization), applying `LIMIT` and `OFFSET` to each object: the first page returned every object, the next ones none, and a batched fetch stopped after its first batch without an error. The subquery now closes its order with the primary key.
+
 ## [1.2.22] - 2026-11-30
 
 ### Fixed
