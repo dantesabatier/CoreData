@@ -628,6 +628,25 @@ final class SQLGeneratorTest extends TestCase
         $this->assertMatchesRegularExpression("/^\S+\.name ASC, pk ASC$/", $order(new ArrayClass([new SortDescriptor("name", true)])));
     }
 
+    /**
+     * Closing the page key subquery's order with the primary key belongs to that subquery: the
+     * caller's request keeps the sort descriptors it was given.
+     *
+     * @throws Exception
+     */
+    public function testPageKeySubqueryLeavesTheRequestSortDescriptorsAlone(): void
+    {
+        $request = $this->request("GenSupplier");
+        $request->predicate = Predicate::format("parts.sku == %@", new ArrayClass(["A-1"]));
+        $request->sortDescriptors = new ArrayClass([new SortDescriptor("name", true)]);
+        $request->fetchLimit = 5;
+        $request->fetchOffset = 5;
+
+        $this->statementFor($request);
+
+        $this->assertSame(["name"], $request->sortDescriptors->map(fn(SortDescriptor $descriptor): string => $descriptor->key)->array);
+    }
+
     // --- Identifier quoting ---
 
     /**
