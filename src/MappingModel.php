@@ -115,8 +115,7 @@ final class MappingModel extends ObjectClass
         foreach ($bundles ?? Bundle::allBundles() as $bundle) {
             foreach ($bundle->urls(MappingModelFileExtension) ?? new ArrayClass() as $url) {
                 $mappingModel = new MappingModel($url);
-                if (KeyedArchiver::archivedData($mappingModel->sourceEntityVersionHashesByName) === $sourceHashes &&
-                    KeyedArchiver::archivedData($mappingModel->destinationEntityVersionHashesByName) === $destinationHashes) {
+                if (KeyedArchiver::archivedData($mappingModel->sourceEntityVersionHashesByName) === $sourceHashes && KeyedArchiver::archivedData($mappingModel->destinationEntityVersionHashesByName) === $destinationHashes) {
                     return $mappingModel;
                 }
                 if (self::$migrationDebugLevel) {
