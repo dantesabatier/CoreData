@@ -469,7 +469,10 @@ class ManagedObject extends ObjectClass implements FetchRequestResult, Hashable
     {
         $this->refaultEmptyToOneRelationships();
         // An attribute that was never loaded is indistinguishable from one holding zero: both sit at the default. Without tracking what was loaded, the value just read from the store would be discarded for looking like something the object already had.
-        $this->genericUpdateFromSnapshot($snapshot->filter(fn(mixed $value, string $key): bool => $this->isPropertyForKeyFault($key) || !$this->loadedAttributeNames->containsElement($key)));
+        // A derived attribute always takes the store's value: the store recomputes it on every write, so the one already loaded may be from before the last save.
+        $this->genericUpdateFromSnapshot($snapshot->filter(fn(mixed $value, string $key): bool => $this->isPropertyForKeyFault($key) || !$this->loadedAttributeNames->containsElement($key) || $this->entity->attributesByName[$key] instanceof DerivedAttributeDescription));
+        // The row cache is filled from here. After an update it would otherwise still hold the values applied, not the row written.
+        $this->lastSnapshot = $snapshot;
         $this->loadedAttributeNames->formUnion($snapshot->keys->filter(fn(string $key): bool => $this->entity->attributesByName->offsetExists($key)));
     }
 

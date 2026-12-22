@@ -7,6 +7,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- A fetch issued after a save, in the same context, returns the derived attributes the store recomputed. An object that was already loaded kept the values from before the save, so the answer to an update carried the new attributes and the old derived ones.
+- The row cache holds the stored row after an update. It kept the values the update was given, without what `willSave()` changed or the store derived, and another context could read them until they expired.
+
 ## [1.2.23] - 2026-12-14
 
 ### Fixed
