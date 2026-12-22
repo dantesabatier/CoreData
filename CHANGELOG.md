@@ -7,6 +7,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.2.24] - 2026-12-22
+
 ### Fixed
 
 - A fetch issued after a save, in the same context, returns the derived attributes the store recomputed. An object that was already loaded kept the values from before the save, so the answer to an update carried the new attributes and the old derived ones.
