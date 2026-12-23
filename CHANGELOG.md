@@ -7,6 +7,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.2.25] - 2026-12-22
+
 ### Fixed
 
 - Reading a runtime-only derived attribute fires the fault of its object, as any stored attribute does. A derivation such as `heads.@count` has no column, so reading it first on an object reached through a relationship returned the default it was initialized with (zero for a count) until another attribute was read.
