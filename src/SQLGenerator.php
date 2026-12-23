@@ -240,7 +240,8 @@ final class SQLGenerator
             }
             $this->useDistinct = $request->returnsDistinctResults;
             if (!$this->useDistinct && $this->autoDistinct) {
-                $this->useDistinct = $request->needsDistinct;
+                // A fetch gathers the rows a to-many join repeats by root object, but a count is computed by the database: unless it counts distinct keys, an object counts once per related row.
+                $this->useDistinct = $request->needsDistinct || ($request->resultType === FetchRequestResultType::countResultType && $this->queryHasRowMultiplyingJoin($request));
             }
             $usesPaginationSubquery = !$this->isSubquery && $this->requiresPaginationSubquery($request);
             $this->prepareSelectStatementWithFetchRequest($request);

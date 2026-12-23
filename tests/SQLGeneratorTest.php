@@ -273,6 +273,27 @@ final class SQLGeneratorTest extends TestCase
     }
 
     /**
+     * Distinct keys cost the database a deduplication, so a count asks for them only when a join
+     * repeats the root row: a to-many walked by the predicate does, a to-one or an attribute does not.
+     *
+     * @throws Exception
+     */
+    public function testACountIsDistinctOnlyWhenAJoinRepeatsRows(): void
+    {
+        $count = function (string $entityName, string $format): string {
+            $request = $this->request($entityName);
+            $request->predicate = Predicate::format($format, new ArrayClass(["value"]));
+            $request->serialization = new Dictionary();
+            $request->resultType = FetchRequestResultType::countResultType;
+            return $this->statementFor($request)->string;
+        };
+
+        $this->assertStringContainsString("COUNT(DISTINCT GenSupplier.objectID)", $count("GenSupplier", "parts.sku == %@"));
+        $this->assertStringContainsString("COUNT(GenPart.objectID)", $count("GenPart", "supplier.name == %@"));
+        $this->assertStringContainsString("COUNT(GenPart.objectID)", $count("GenPart", "sku == %@"));
+    }
+
+    /**
      * The attribute payload is controlled by includesPropertyValues, NOT by the result type:
      * a managedObjectIDResultType fetch still selects every attribute. That is deliberate — the
      * flag is the same one Apple's Core Data uses for this — so a caller who wants the cheap
