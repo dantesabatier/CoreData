@@ -85,6 +85,7 @@ class SQLFetchRequestContext extends SQLStoreRequestContext
                     $cursor = &$root;
                     $childrenID = $row["{$descriptor->basePathPrefix}_$primaryKeyName"] ?? null;
                     $parentID = $descriptor->hasParentPrefix ? ($row["{$descriptor->parentPathPrefix}_$primaryKeyName"] ?? null) : $rootID;
+                    $cursorPath = (string)strstr($pattern, "_", true);
                     $isInsideCompositeAttribute = false;
                     foreach ($keyPathComponents as $key) {
                         $property = $cursorEntity->propertiesByName[$key] ?? $cursorEntity->compositeAttributeNameToSQLProperty[$key];
@@ -98,8 +99,8 @@ class SQLFetchRequestContext extends SQLStoreRequestContext
                         $isNavigational = ($isRelationship || $isCompositeAttribute);
                         if ($isNavigational) {
                             if ($cursor instanceof ArrayClass) {
-                                // A relationship's column lives one alias below the element that owns it, so its owner is the parent alias' row; a composite's element columns live on the owning element's own alias.
-                                $ownerID = $isCompositeAttribute ? $childrenID : $parentID;
+                                // The element that owns a relationship is the row of the alias the cursor stands on, which is the column's parent alias only for the last collection of the path; a composite's element columns live on the owning element's own alias.
+                                $ownerID = $isCompositeAttribute ? $childrenID : ($row["{$cursorPath}_$primaryKeyName"] ?? $parentID);
                                 $cursorKey = $cursor->hash;
                                 $element = $toManyIndex[$cursorKey][(string)$ownerID] ?? null;
                                 if (!$element) {
@@ -123,6 +124,7 @@ class SQLFetchRequestContext extends SQLStoreRequestContext
                                         $cursor[$key] ??= new ArrayClass();
                                     }
                                     $cursor = &$cursor[$key];
+                                    $cursorPath .= "_$key";
                                     $cursorEntity = $relationship->destinationEntity;
                                     $primaryKeyName = $cursorEntity->primaryKey->columnName;
                                     $isInsideCompositeAttribute = false;
