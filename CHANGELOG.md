@@ -7,6 +7,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.2.26] - 2026-12-23
+
 ### Fixed
 
 - A dictionary fetch whose serialization crosses two to-many relationships places each object under its own owner. For a path such as `sizes.components.material`, a component whose id matched the id of a size also appeared under that size, so saving the graph back moved or deleted it, and the last relationship of the path was missing from its component.
