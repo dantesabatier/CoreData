@@ -772,9 +772,10 @@ class ManagedObject extends ObjectClass implements FetchRequestResult, Hashable
     final public function valueForKey(string $key): mixed
     {
         $key ?: $this->valueForUndefinedKey($key);
-        $flag = $this->persistentProperties->offsetExists($key) && $this->isFault && !$this->isSuppressingKVO && $this->isInserted;
         $context = $this->managedObjectContext;
         $property = $this->entity->propertiesByName[$key];
+        // A derivation without a column is not persistent, but the store answers it too. Without firing the fault, reading it first returned the default it was initialized with.
+        $flag = ($this->persistentProperties->offsetExists($key) || ($property instanceof DerivedAttributeDescription && !$property->isTransient)) && $this->isFault && !$this->isSuppressingKVO && $this->isInserted;
         if ($property instanceof AttributeDescription) {
             $this->willAccessValueForKey($flag ? null : $key);
             $value = $this->primitiveValueForKey($key);

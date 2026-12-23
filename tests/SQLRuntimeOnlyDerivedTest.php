@@ -11,6 +11,8 @@ use Sabatier\CoreData\DerivedAttributeDescription;
 use Sabatier\CoreData\EntityDescription;
 use Sabatier\CoreData\FetchRequestResultType;
 use Sabatier\CoreData\ManagedObject;
+use Sabatier\CoreData\ManagedObjectContext;
+use Sabatier\CoreData\ManagedObjectID;
 use Sabatier\CoreData\ManagedObjectModel;
 use Sabatier\CoreData\RelationshipDescription;
 use Sabatier\CoreData\SQLCore;
@@ -209,6 +211,32 @@ final class SQLRuntimeOnlyDerivedTest extends SQLMigrationTestCase
 
         $this->assertTrue($request->serialization->keys->containsElement("lineCount"), "the aggregate is among the properties the fetch asks for");
         $this->assertSame(1, $order->lineCount, "and it counted the line the store holds");
+    }
+
+    /**
+     * A fault holds each non-optional attribute at its default, so an aggregate read before anything else has
+     * fired the fault answers zero, and a read of an ordinary attribute in between turns it into the real number.
+     *
+     * @throws Exception
+     */
+    public function testReadingAnAggregateDerivationFirstFiresTheFault(): void
+    {
+        $this->seed();
+
+        $fresh = $this->freshContext(self::model());
+        $objectID = $fresh->fetch(DerivedOrder::fetchRequest())->first?->objectID;
+        $this->assertInstanceOf(ManagedObjectID::class, $objectID);
+        // Another context over the same store knows the identifier and nothing else, as a many-to-many does with its members.
+        $context = new ManagedObjectContext();
+        $context->persistentStoreCoordinator = $fresh->persistentStoreCoordinator;
+        $order = $context->object($objectID);
+        $this->assertInstanceOf(DerivedOrder::class, $order);
+        $this->assertTrue($order->isFault, "precondition: an identifier alone hands over a fault");
+
+        $this->assertSame(1, $order->lineCount, "the first read answers with what the store counted");
+        $this->assertFalse($order->isFault, "because it fired the fault");
+
+        $context->persistentStoreCoordinator = null;
     }
 
     /**
