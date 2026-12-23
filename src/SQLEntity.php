@@ -69,14 +69,23 @@ final class SQLEntity extends StoreMapping
     private(set) ArrayClass $subentities {
         get => $this->subentities ??= $this->entityDescription->subentities->map(fn(EntityDescription $subentity): SQLEntity => $this->model->entitiesByName[$subentity->name]);
     }
+    private bool $isSuperentityResolved = false;
     private(set) ?SQLEntity $superentity {
-        get => $this->superentity ??= $this->model->entitiesByName->first(fn(SQLEntity $entity): bool => $entity->entityDescription->isEqual($this->entityDescription->superentity));
+        get {
+            if ($this->isSuperentityResolved) {
+                return $this->superentity;
+            }
+            $this->isSuperentityResolved = true;
+            return $this->superentity = $this->model->entitiesByName->first(fn(SQLEntity $entity): bool => $entity->entityDescription->isEqual($this->entityDescription->superentity));
+        }
     }
+    private bool $isRootEntityResolved = false;
     private(set) ?SQLEntity $rootEntity {
         get {
-            if (isset($this->rootEntity)) {
+            if ($this->isRootEntityResolved) {
                 return $this->rootEntity;
             }
+            $this->isRootEntityResolved = true;
             $superentity = $this->superentity;
             $rootEntity = $superentity;
             while ($superentity) {

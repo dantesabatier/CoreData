@@ -27,8 +27,15 @@ final class SQLBatchDeleteRequestContext extends SQLBatchOperationRequestContext
     private(set) SQLFetchRequestContext $fetchContext {
         get => $this->fetchContext ??= new SQLFetchRequestContext($this->fetchRequestForObjectsToDelete, $this->context, $this->sqlCore);
     }
+    private bool $isDeleteStatementResolved = false;
     private(set) ?SQLStatement $deleteStatement {
-        get => $this->deleteStatement ??= $this->generator->statement;
+        get {
+            if ($this->isDeleteStatementResolved) {
+                return $this->deleteStatement;
+            }
+            $this->isDeleteStatementResolved = true;
+            return $this->deleteStatement = $this->generator->statement;
+        }
     }
     #[Override]
     public bool $isWritingRequest {

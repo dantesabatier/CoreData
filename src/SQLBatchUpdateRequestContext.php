@@ -31,8 +31,15 @@ final class SQLBatchUpdateRequestContext extends SQLBatchOperationRequestContext
             return $this->fetchContext = new SQLFetchRequestContext($fetchRequest, $this->context, $this->sqlCore);
         }
     }
+    private bool $isUpdateStatementResolved = false;
     private(set) ?SQLStatement $updateStatement {
-        get => $this->updateStatement ??= $this->generator->statement;
+        get {
+            if ($this->isUpdateStatementResolved) {
+                return $this->updateStatement;
+            }
+            $this->isUpdateStatementResolved = true;
+            return $this->updateStatement = $this->generator->statement;
+        }
     }
 
     public function __construct(BatchUpdateRequest $request, ManagedObjectContext $context, SQLCore $sqlCore)

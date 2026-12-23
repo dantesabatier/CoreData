@@ -20,8 +20,15 @@ final class SQLBatchInsertRequestContext extends SQLBatchOperationRequestContext
     private(set) SQLEntity $sqlEntityForInsertRequest {
         get => $this->sqlEntityForInsertRequest ??= $this->sqlModel->entity($this->request->entity->name) ?? fatal_error("Entity \"{$this->request->entity->name}\" does not exists");
     }
+    private bool $isInsertStatementResolved = false;
     public ?SQLStatement $insertStatement {
-        get => $this->insertStatement ??= $this->generator->statement;
+        get {
+            if ($this->isInsertStatementResolved) {
+                return $this->insertStatement;
+            }
+            $this->isInsertStatementResolved = true;
+            return $this->insertStatement = $this->generator->statement;
+        }
     }
     #[Override]
     public bool $isWritingRequest {
