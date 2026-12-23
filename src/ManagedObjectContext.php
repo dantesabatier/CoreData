@@ -713,22 +713,21 @@ final class ManagedObjectContext extends ObjectClass
     }
 
     /**
-     * Answers whether $object's to-one still names $destination.
+     * Answers the object $object's to-one names, or null when it names none.
      *
      * Read primitively: the value is only interesting when the object already holds it, and firing
      * a fault here would hydrate half the graph while the context is processing its changes.
      * @param ManagedObject $object The object holding the to-one.
      * @param RelationshipDescription $relationship The to-one relationship to read.
-     * @param ManagedObject $destination The object the to-one is tested against.
-     * @return bool True when the to-one resolves to $destination.
+     * @return ManagedObjectID|null The ID of the object the to-one resolves to.
      */
-    private function isToOnePointingAt(ManagedObject $object, RelationshipDescription $relationship, ManagedObject $destination): bool
+    private function toOneDestinationID(ManagedObject $object, RelationshipDescription $relationship): ?ManagedObjectID
     {
         $value = $object->primitiveValueForKey($relationship->name);
         if ($value instanceof ManagedObject) {
             $value = $value->objectID;
         }
-        return $value instanceof ManagedObjectID && $value->isEqual($destination->objectID);
+        return $value instanceof ManagedObjectID ? $value : null;
     }
 
     /**
@@ -787,7 +786,7 @@ final class ManagedObjectContext extends ObjectClass
                     $this->transitionToUnlinkedState($object);
                     foreach ($deletions as $deletion) {
                         // Only clear a to-one that still points back here. Assigning a to-one maintains the inverse, so the removal being processed may be the old owner losing a member that has already been given a new one; blanking it then would undo the assignment that caused this removal in the first place.
-                        if ($this->isToOnePointingAt($deletion, $inverseRelationship, $object)) {
+                        if ($this->toOneDestinationID($deletion, $inverseRelationship)?->isEqual($object->objectID)) {
                             $deletion->setPrimitiveValueForKey(Nil::nil(), $inverseRelationship->name);
                         }
                         $this->transitionToUnlinkedState($deletion);
@@ -799,6 +798,10 @@ final class ManagedObjectContext extends ObjectClass
             }
         } elseif ($deleteRule === DeleteRule::cascadeDeleteRule) {
             foreach ($deletions as $deletion) {
+                // A member that already belongs to another owner was moved, not orphaned.
+                if ($relationship->isToMany && !$inverseRelationship->isToMany && ($owner = $this->toOneDestinationID($deletion, $inverseRelationship)) && !$owner->isEqual($object->objectID)) {
+                    continue;
+                }
                 $this->delete($deletion);
             }
         }
@@ -858,6 +861,51 @@ final class ManagedObjectContext extends ObjectClass
         $this->processingChanges = false;
     }
 
+    /**
+     * A mutation of a to-many reports only the members that entered or left, so the reports of one relationship add up until they are processed. Insertions are processed before deletions whatever their order was, so a member stays only on the side it was last reported on.
+     * @param IncrementalStoreNode $node
+     * @param PropertyDescription $property
+     * @param Set<IncrementalStoreNode> $changes
+     * @param Set<IncrementalStoreNode> $oppositeChanges
+     */
+    private function gatherChange(IncrementalStoreNode $node, PropertyDescription $property, Set $changes, Set $oppositeChanges): void
+    {
+        $key = $property->name;
+        $value = $node->values[$key];
+        $isToMany = $property instanceof RelationshipDescription && $property->isToMany;
+        if ($opposite = $oppositeChanges->member($node)?->values) {
+            $isToMany ? $opposite[$key]?->subtract($value) : $opposite->removeValueForKey($key);
+            if ($opposite[$key]?->isEmpty) {
+                $opposite->removeValueForKey($key);
+            }
+        }
+        if (!($member = $changes->member($node))) {
+            $member = new IncrementalStoreNode($node->objectID, new Dictionary());
+            $changes->insert($member);
+        }
+        if (!$isToMany) {
+            $member->values[$key] = $value;
+            return;
+        }
+        // Gathered into a set of its own: the reported one belongs to whoever made the change.
+        $member->values[$key] ??= new Set();
+        $member->values[$key]->formUnion($value);
+    }
+
+    /**
+     * A to-one holds a single value, so the last one replaces whatever was still pending: processed later, an earlier insertion would restore its value and an earlier deletion would clear this one.
+     * @param IncrementalStoreNode $node
+     * @param RelationshipDescription $relationship
+     */
+    private function supersedeToOneChanges(IncrementalStoreNode $node, RelationshipDescription $relationship): void
+    {
+        $this->unprocessedDeletes->member($node)?->values->removeValueForKey($relationship->name);
+        $inserted = $this->unprocessedInserts->member($node);
+        if ($inserted?->valueForProperty($relationship)) {
+            $inserted->updateWithValues($node->values);
+        }
+    }
+
     #[Override]
     public function observeValue(string $keyPath, mixed $object, KeyValueObservedChange $change, mixed $context = null): void
     {
@@ -902,19 +950,16 @@ final class ManagedObjectContext extends ObjectClass
         $node = new IncrementalStoreNode($object->objectID, new Dictionary([$property->name => $value]));
         switch ($change->kind) {
             case KeyValueChange::insertion:
-                if ($member = $this->unprocessedInserts->member($node)) {
-                    $node->updateWithValues($member->values);
-                }
-                $this->unprocessedInserts->update($node);
+                $this->gatherChange($node, $property, $this->unprocessedInserts, $this->unprocessedDeletes);
                 break;
             case KeyValueChange::removal:
-                if ($member = $this->unprocessedDeletes->member($node)) {
-                    $node->updateWithValues($member->values);
-                }
-                $this->unprocessedDeletes->update($node);
+                $this->gatherChange($node, $property, $this->unprocessedDeletes, $this->unprocessedInserts);
                 break;
             case KeyValueChange::setting:
             case KeyValueChange::replacement:
+                if ($property instanceof RelationshipDescription && !$property->isToMany) {
+                    $this->supersedeToOneChanges($node, $property);
+                }
                 if ($member = $this->unprocessedChanges->member($node)) {
                     $node->updateWithValues($member->values);
                 }

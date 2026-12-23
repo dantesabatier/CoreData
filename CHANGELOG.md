@@ -7,6 +7,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- A count returns the number of objects the same request fetches when its predicate or a sort descriptor walks a to-many. It counted the rows of the join, so an object counted once per related row, also when an `ANY` or a collection operator such as `@count` sat next to it; a batched fetch, which sizes its array with a count, announced elements that did not exist.
+- Objects added to or removed from a to-many one at a time are all saved. The context kept only the first change of each relationship until the next save, so a many-to-many linked with several `add<Key>Object()` calls stored a single link, and a member removed and added back was lost.
+- A to-one cleared and assigned again before a save keeps the last value.
+- Moving an object out of an owner whose delete rule is cascade no longer deletes it.
+
 ## [1.2.26] - 2026-12-23
 
 ### Fixed
