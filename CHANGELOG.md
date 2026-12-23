@@ -7,6 +7,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.2.27] - 2026-12-23
+
 ### Fixed
 
 - A count returns the number of objects the same request fetches when its predicate or a sort descriptor walks a to-many. It counted the rows of the join, so an object counted once per related row, also when an `ANY` or a collection operator such as `@count` sat next to it; a batched fetch, which sizes its array with a count, announced elements that did not exist.
