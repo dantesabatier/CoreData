@@ -34,6 +34,13 @@ final class SQLSaveChangesRequestContext extends SQLStoreRequestContext
     }
 
     #[Override]
+    protected function executePrologue(): void
+    {
+        parent::executePrologue();
+        $this->loadValuesPreservedInHistory();
+    }
+
+    #[Override]
     protected function executeRequestCore(): bool
     {
         $statement = $this->generator->statement;
@@ -50,6 +57,33 @@ final class SQLSaveChangesRequestContext extends SQLStoreRequestContext
         }
         $this->transactionID = new Number($this->connection->insertTransactionForRequestContext($this));
         return true;
+    }
+
+    /**
+     * The history is written once the rows are gone, and an object reached by a cascade may be a fault or hold only what a fetch asked for: what its row has is read now, or there would be nothing left to read.
+     * @throws Exception
+     */
+    private function loadValuesPreservedInHistory(): void
+    {
+        if (!($deletedObjects = $this->request->deletedObjects) || !$this->sqlCore->options?->valueForKey(PersistentHistoryTrackingKey) || $this->hasHistoryTracking) {
+            return;
+        }
+        $incompleteObjects = new ArrayClass($deletedObjects)->filter(fn(ManagedObject $object): bool => $object->entity->attributesByName->contains(fn(AttributeDescription $attribute): bool => $attribute->preservesValueInHistoryOnDeletion && !$attribute->isTransient && !$attribute instanceof DerivedAttributeDescription && ($object->isFault || !$object->loadedAttributeNames->containsElement($attribute->name))));
+        Dictionary::grouping($incompleteObjects, fn(ManagedObject $object): string => $object->entityName)->forEach(function (ArrayClass $objects, string $entityName): void {
+            $entity = EntityDescription::entity($entityName, $this->context);
+            $faultRequestContext = new SQLBatchFaultRequestContext($objects->map(fn(ManagedObject $object): ManagedObjectID => $object->objectID), $this->context, $this->sqlCore);
+            $faultRequestContext->executeRequestUsingConnection($this->connection);
+            /** @var ArrayClass<Dictionary<mixed>> $snapshots */
+            $snapshots = $faultRequestContext->result;
+            $snapshots->forEach(function (Dictionary $snapshot) use ($entity): void {
+                $object = $this->context->object($this->sqlCore->objectID($entity, $snapshot[ManagedObjectObjectIDKey]));
+                $object->isSuppressingChangeNotifications = true;
+                $object->isSuppressingKVO = true;
+                $object->materializeFaultsFromSnapshot($snapshot);
+                $object->isSuppressingKVO = false;
+                $object->isSuppressingChangeNotifications = false;
+            });
+        });
     }
 
     /**

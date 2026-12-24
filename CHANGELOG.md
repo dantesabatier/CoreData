@@ -7,6 +7,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- The history keeps what every deleted row held, those reached by a cascade included. Their values were read after the rows were gone: an object that had not been read failed the save with "Object not found", and one read in part left `null` in the tombstone for each attribute it had not loaded.
+
 ## [1.2.28] - 2026-12-24
 
 ### Changed
