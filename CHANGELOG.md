@@ -7,6 +7,31 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Every serialized object carries its `version` after `objectID` and `entityName`, at every level, as it did until March 2026. The entities of the persistent history, which have none, do not.
+
+### Fixed
+
+- The table of a root entity has the columns of all its descendants. It stopped at the third level of the hierarchy: an attribute declared from the fourth level on was discarded by the save without an error, and a relationship failed with "Unknown column". A database that already has such a hierarchy gets the missing columns in its next migration of the root entity; when the model itself does not change, give the root entity a new `versionHashModifier` to cause one.
+- The table of a root entity has the indexes of all its descendants. Those declared in `indexes` stopped at the second level of the hierarchy, and those of `uniquenessConstraints` at the root itself, so the database did not refuse a repeated value that the context had not seen. The next migration of the root entity creates the missing ones, and fails if the table already holds repeated values for a unique index.
+- Objects saved together write only the attributes each of them changed. They share one update, and every object wrote every attribute that any of them had changed: one fetched without that attribute had it erased, or had the whole update refused when the column takes no null.
+- A new object that replaces the one a to-one already held is inserted with its owner. It was only inserted when the to-one was empty; otherwise the owner was written with a foreign key to a row that did not exist, and its whole update was lost.
+- A save fails when the database refuses any of its statements, and nothing of it is written. Only a failure of the first statement was raised: for any other, the statements before it were committed, the ones after it were skipped and the save reported success. The links of a many-to-many, which are written after the save, raise their failure too.
+- A save keeps the foreign keys of the database enforced, and stores a graph whatever way its objects point at each other. The checks used to be switched off for any save that inserted, because no order of the entities satisfies a cycle, so a reference to a row that does not exist was stored without an error, the rows left behind by a deletion kept pointing at it, and a save that failed left the checks off on the connection. A key is now written with its row when the row it points at is already there, and completed after the inserts otherwise. A save that points at a missing row fails and nothing of it is written.
+- An object that points at another whose unique value was already stored ends up pointing at the stored row. The key kept the reference the colliding object had before the collision was resolved. An index of several attributes counts as a collision only when all of them match, and the indexes of the superentities are taken into account.
+- A save never lowers the version of a row. An update whose values carry the version of an older reading, as a client that sends back what it read does, left that number in the row, so the version repeated numbers already used and another reader of the row could miss the change. The values were always saved.
+- Several saves of the same objects in one context no longer fail with a conflict nobody else caused. A row read in the middle of a save put back the version that save had just raised.
+- A to-one cleared or reassigned in the context that inserted its object is saved, and its old owner no longer lists the object. Until a fetch returned the object, the context took the assignment for part of its loading.
+- A to-one assigned to an object that has not been read is saved. Reading any attribute of the object before the save, which its validation does, emptied it.
+- Every object deleted by a save leaves the context. With several, some stayed registered and answered for a new object that was given the same reference.
+- An object is deleted although one of its relationships was cleared before the save, and an object whose owner was deleted can be saved again.
+- Both sides of a one-to-one are saved, whichever one is assigned, and whoever loses its partner is told. Between stored objects only the assigned side was written: the other kept its old value, two rows could claim the same object, and deleting the former partner with a cascade rule deleted the object that had already been moved. The object at the other side now takes part in the save, so its `willSave` runs and its version goes up.
+- A to-one that is cleared is saved whatever its delete rule is, and reads as empty before the save. With a rule other than nullify the change was discarded. Clearing it does not delete the object it pointed at.
+- Deleting an object that was never saved releases whoever points at it, and the pending changes of others no longer bring it back.
+- A deny rule protects the owner of its relationship, as documented. It was read from the inverse, so it refused to delete the objects of the other side, whatever they held, and let the owner through to the database. With `ExchangeRate.orders` set to deny, an order reached through a relationship could not be deleted.
+- Deleting an owner no longer deletes the subentities that were moved out of it before the save, and does delete the ones it was just given, also when the relationship points at a concrete superentity.
+
 ## [1.2.27] - 2026-12-23
 
 ### Fixed

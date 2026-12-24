@@ -334,10 +334,9 @@ final class SQLStoreMigrator
                     $this->createIndexStatements->insert($this->adapter->newCreateIndexesStatementForManyToMany($property));
                 }
             }
+            // The source model says which indexes were declared, not which ones the table has: a store created by an earlier version can lack some, and creating one that exists does nothing.
             foreach ($destinationEntity->indexes as $destinationIndex) {
-                if (!$sourceEntity->indexes->containsElement($destinationIndex)) {
-                    $this->createIndexStatements->formUnion($destinationIndex->createTableStatements);
-                }
+                $this->createIndexStatements->formUnion($destinationIndex->createTableStatements);
             }
             foreach ($destinationEntity->columnsToCreate as $column) {
                 if (($column instanceof SQLAttribute || $column instanceof SQLEntityKey || $column instanceof SQLOptLockKey) && ($statement = $this->adapter->newModifyColumnStatement($column, $destinationEntity->columnAfter($column)))) {

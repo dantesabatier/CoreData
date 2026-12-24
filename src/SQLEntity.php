@@ -129,7 +129,7 @@ final class SQLEntity extends StoreMapping
             };
             /** @var Dictionary<SQLProperty> $propertiesByName */
             $propertiesByName = $this->entityDescription->propertiesByName->compactMapValues($transform);
-            foreach ($this->entityDescription->subentities as $subentity) {
+            foreach ($this->model->managedObjectModel->flatten($this->entityDescription->subentities) as $subentity) {
                 /** @psalm-suppress InvalidArgument */
                 $propertiesByName->merge($subentity->propertiesByName->compactMapValues($transform));
             }
@@ -169,7 +169,7 @@ final class SQLEntity extends StoreMapping
                 $indexes[self::entityKeyName] = new SQLIndex(new FetchIndexDescription(self::entityKeyName, new ArrayClass([new FetchIndexElementDescription($this->entityKey->propertyDescription)])), $this);
             }
             /** @psalm-suppress PossiblyInvalidArgument */
-            $indexes->merge($this->entityDescription->indexes->reduce(new Dictionary(), function (Dictionary $result, FetchIndexDescription $indexDescription): Dictionary {
+            $indexes->merge($this->model->managedObjectModel->flatten(new ArrayClass([$this->entityDescription]))->flatMap(fn(EntityDescription $entity): ArrayClass => $entity->indexes)->reduce(new Dictionary(), function (Dictionary $result, FetchIndexDescription $indexDescription): Dictionary {
                 if ($indexDescription->isSpatial) {
                     /** @psalm-suppress InvalidArgument */
                     $result[$indexDescription->name] = new SQLRTreeIndex($indexDescription, $this);
