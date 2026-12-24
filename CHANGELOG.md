@@ -7,6 +7,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.2.28] - 2026-12-24
+
 ### Changed
 
 - Every serialized object carries its `version` after `objectID` and `entityName`, at every level, as it did until March 2026. The entities of the persistent history, which have none, do not.
