@@ -8,11 +8,14 @@ use Exception;
 use Override;
 use PDO;
 use PHPUnit\Framework\TestCase;
+use Sabatier\CoreData\ManagedObject;
 use Sabatier\CoreData\ManagedObjectContext;
 use Sabatier\CoreData\ManagedObjectModel;
 use Sabatier\CoreData\PersistentStoreCoordinator;
 use Sabatier\CoreData\PersistentStoreType;
+use Sabatier\Foundation\ArrayClass;
 use Sabatier\Foundation\Dictionary;
+use Sabatier\Foundation\Predicates\Predicate;
 use Sabatier\Foundation\ProcessInfo;
 use Sabatier\Foundation\URL;
 use const Sabatier\CoreData\InferMappingModelAutomaticallyOption;
@@ -172,6 +175,23 @@ abstract class SQLMigrationTestCase extends TestCase
     protected function freshContext(ManagedObjectModel $model): ManagedObjectContext
     {
         return $this->openContext($model);
+    }
+
+    /**
+     * The stored object of the given class whose name is $name.
+     *
+     * @template T of ManagedObject
+     * @param ManagedObjectContext $context
+     * @param class-string<T> $className
+     * @param string $name
+     * @return T
+     * @throws Exception
+     */
+    protected function named(ManagedObjectContext $context, string $className, string $name): ManagedObject
+    {
+        $request = $className::fetchRequest();
+        $request->predicate = Predicate::format("name == %@", new ArrayClass([$name]));
+        return $context->fetch($request)->first;
     }
 
     // --- Schema introspection helpers (read the live DDL that the migrator produced) ---
