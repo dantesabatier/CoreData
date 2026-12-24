@@ -5,11 +5,13 @@ namespace Sabatier\CoreData;
 use Exception;
 use Override;
 use Sabatier\Foundation\ArrayClass;
+use Sabatier\Foundation\CompareOptions;
 use Sabatier\Foundation\Dictionary;
 use Sabatier\Foundation\Number;
 use Sabatier\Foundation\Predicates\Predicate;
 use Sabatier\Foundation\Set;
 use function Sabatier\Foundation\is_equal;
+use function Sabatier\Foundation\string_is_equal;
 
 /** @internal */
 final class SQLSaveChangesRequestContext extends SQLStoreRequestContext
@@ -34,13 +36,35 @@ final class SQLSaveChangesRequestContext extends SQLStoreRequestContext
     #[Override]
     protected function executeRequestCore(): bool
     {
-        if (!($statement = $this->generator->statement)) {
+        $statement = $this->generator->statement;
+        $completionStatement = $this->generator->completionStatement;
+        if (!$statement && !$completionStatement) {
             return false;
         }
-        $this->connection->execute($statement);
-        $this->resolveUpsertConflicts();
+        if ($statement) {
+            $this->connection->executeAll($statement);
+            $this->resolveUpsertConflicts();
+        }
+        if ($completionStatement) {
+            $this->connection->executeAll($completionStatement);
+        }
         $this->transactionID = new Number($this->connection->insertTransactionForRequestContext($this));
         return true;
+    }
+
+    /**
+     * The table is shared by the whole hierarchy, so an object is also bound by the indexes of its superentities.
+     * @return ArrayClass<FetchIndexDescription>
+     */
+    private function uniqueIndexes(EntityDescription $entity): ArrayClass
+    {
+        $indexes = $entity->indexes->filter(fn(FetchIndexDescription $index): bool => $index->isUnique);
+        return $entity->superentity ? $indexes->appendingContentsOf($this->uniqueIndexes($entity->superentity)) : $indexes;
+    }
+
+    public function canCollide(ManagedObject $object): bool
+    {
+        return $this->uniqueIndexes($object->entity)->contains(fn(FetchIndexDescription $index): bool => $index->elements->allSatisfy(fn(FetchIndexElementDescription $element): bool => $object->valueForKey($element->propertyName) !== null));
     }
 
     /**
@@ -59,7 +83,7 @@ final class SQLSaveChangesRequestContext extends SQLStoreRequestContext
              * @return Dictionary<Set<ManagedObject>>
              */
             function (Dictionary $dictionary, ManagedObject $object): Dictionary {
-                if ($object->entity->indexes->isEmpty) {
+                if (!$this->canCollide($object)) {
                     return $dictionary;
                 }
                 $dictionary[$object->entityName] ??= new Set();
@@ -70,29 +94,37 @@ final class SQLSaveChangesRequestContext extends SQLStoreRequestContext
         $sqlCore = $this->sqlCore;
         foreach ($byEntity as $entityName => $insertedObjects) {
             $entity = EntityDescription::entity($entityName, $context);
-            foreach ($entity->indexes as $index) {
-                if (!$index->isUnique) {
-                    continue;
-                }
+            foreach ($this->uniqueIndexes($entity) as $index) {
                 if (!($propertyName = $index->elements->first?->propertyName)) {
                     continue;
                 }
                 $insertedValues = $insertedObjects->map(fn(ManagedObject $object): mixed => $object->$propertyName);
                 $fetchRequest = new FetchRequest();
-                $fetchRequest->entity = $entity;
+                $fetchRequest->entity = $index->entity;
                 $fetchRequest->predicate = Predicate::format("%K IN %@", new ArrayClass([$propertyName, $insertedValues]));
                 $fetchRequestContext = new SQLFetchRequestContext($fetchRequest, $context, $sqlCore);
                 $fetchRequestContext->executeRequestUsingConnection($this->connection);
                 /** @var ArrayClass<ManagedObject> $existingObjects */
                 $existingObjects = $fetchRequestContext->result;
-                foreach ($existingObjects as $existingObject) {
-                    foreach ($insertedObjects as $insertedObject) {
-                        if (is_equal($existingObject->$propertyName, $insertedObject->$propertyName) && !is_equal($insertedObject->objectID->referenceObject, $existingObject->objectID->referenceObject)) {
-                            $insertedObject->objectID->referenceObject = $existingObject->objectID->referenceObject;
-                        }
+                foreach ($insertedObjects as $insertedObject) {
+                    // A row stored under its own reference did not collide, whatever values it shares with others.
+                    if ($existingObjects->contains(fn(ManagedObject $object): bool => is_equal($object->objectID->referenceObject, $insertedObject->objectID->referenceObject))) {
+                        continue;
+                    }
+                    if ($existingObject = $existingObjects->first(fn(ManagedObject $object): bool => $index->elements->allSatisfy(fn(FetchIndexElementDescription $element): bool => $this->isSameKey($object->valueForKey($element->propertyName), $insertedObject->valueForKey($element->propertyName))))) {
+                        $insertedObject->objectID->referenceObject = $existingObject->objectID->referenceObject;
                     }
                 }
             }
         }
+    }
+
+    /** The collation of the store tells apart neither case nor diacritics, so neither does its unique index. */
+    private function isSameKey(mixed $value, mixed $other): bool
+    {
+        if (is_string($value) && is_string($other)) {
+            return string_is_equal($value, $other, CompareOptions::caseInsensitive | CompareOptions::diacriticInsensitive);
+        }
+        return $value !== null && is_equal($value, $other);
     }
 }

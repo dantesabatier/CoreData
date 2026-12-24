@@ -23,6 +23,8 @@ final readonly class FaultHandler
         $node = $this->persistentStore->newValuesForObjectWithID($object->objectID, $context);
         /** @var Dictionary<mixed> $snapshot */
         $snapshot = $node instanceof AtomicStoreCacheNode ? $node->propertyCache : $node->values;
+        // A to-one assigned since the last save outlives the row: replaced by it, or emptied below, the save would no longer write it.
+        $pendingValues = $object->changedValues()->filter(fn(mixed $value, string $key): bool => $object->entity->relationshipsByName[$key]?->isToMany === false && $object->changedValuesForCurrentEvent()->offsetExists($key));
         $object->isFault = false;
         $object->isSuppressingChangeNotifications = true;
         $object->isSuppressingKVO = true;
@@ -38,6 +40,7 @@ final readonly class FaultHandler
                 }
             }
         }
+        $pendingValues->forEach(fn(mixed $value, string $key) => $object->setPrimitiveValueForKey($value, $key));
         $object->isSuppressingKVO = false;
         $object->awakeFromSnapshotEvents(SnapshotEventType::refresh);
         $object->isSuppressingChangeNotifications = false;

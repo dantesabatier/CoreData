@@ -31,7 +31,10 @@ final class DenyLibrary extends ManagedObject
 {
 }
 
-/** @property string $title */
+/**
+ * @property string $title
+ * @property DenyLibrary|null $library
+ */
 final class DenyVolume extends ManagedObject
 {
 }
@@ -77,7 +80,7 @@ final class BranchingSnapshotProvider implements SnapshotProvider
 
 /**
  * Tests for DeleteRuleConflictDetector, which decides whether deleting an object would violate a
- * Deny delete rule held by something else that still points at it.
+ * Deny delete rule of one of its own relationships that still holds references.
  *
  * Worth covering carefully despite its size: it is the last gate before a delete is allowed
  * through, and its failure mode is silent in both directions. Miss a conflict and the framework
@@ -85,10 +88,10 @@ final class BranchingSnapshotProvider implements SnapshotProvider
  * forever. Neither raises an error by itself.
  *
  * The subtlety the tests are built around is WHICH delete rule is consulted. The detector reads
- * `$relationship->inverseRelationship->deleteRule` — the rule on the far side, not the near one.
- * That matches how the framework treats delete rules elsewhere (see
- * project-fk-delete-rule-semantics: a foreign key's ON DELETE also comes from the inverse), and
- * it is the single easiest thing to get backwards here, so both directions are asserted.
+ * `$relationship->deleteRule` — a rule says what the deletion of its owner does, as Cascade and
+ * Nullify do. A foreign key's ON DELETE comes from the inverse for that same reason: the key lives
+ * in the row of the other side. It is the single easiest thing to get backwards here, so both
+ * directions are asserted.
  *
  * SnapshotProvider is an interface, so the store round trip is stubbed and these run without a
  * database; the model and objects are real, over an XML store, so entity metadata and
@@ -102,18 +105,15 @@ final class DeleteRuleConflictDetectorTest extends TestCase
      * A Library/Volume pair. The delete rules are the parameters of the model, because they are
      * what every test varies.
      *
-     * Read the defaults with the inverse rule in mind: the detector consults
-     * `$relationship->inverseRelationship->deleteRule`, so what protects a Library from deletion
-     * is the rule on Volume.library — the far side of Library.volumes — not the rule on
-     * Library.volumes itself. The defaults below put Deny there, which is why deleting a Library
-     * is the conflicting case and deleting a Volume is not.
+     * The defaults put Deny on Library.volumes, so a Library that has volumes cannot be deleted
+     * and a Volume can.
      *
      * @param DeleteRule $volumesRule The rule on Library.volumes, the to-many side.
      * @param DeleteRule $libraryRule The rule on Volume.library, the to-one side.
      */
     private static function model(
-        DeleteRule $volumesRule = DeleteRule::nullifyDeleteRule,
-        DeleteRule $libraryRule = DeleteRule::denyDeleteRule,
+        DeleteRule $volumesRule = DeleteRule::denyDeleteRule,
+        DeleteRule $libraryRule = DeleteRule::nullifyDeleteRule,
     ): ManagedObjectModel {
         $code = new AttributeDescription();
         $code->name = "code";
@@ -260,53 +260,67 @@ final class DeleteRuleConflictDetectorTest extends TestCase
     }
 
     /**
-     * The rule consulted is the INVERSE relationship's. Library.volumes carries Deny here, and
-     * the object being deleted is the Volume — whose own `library` rule is Nullify. The far side
-     * is what decides, so this conflicts.
+     * The rule consulted is that of the relationship of the object being deleted. Library.volumes
+     * denies the deletion of the Library; the Volume that belongs to it goes away freely, because
+     * its own `library` rule is Nullify.
      *
      * @throws Exception
      */
-    public function testTheInverseRulesDeleteRuleIsWhatCounts(): void
+    public function testTheRuleOfTheOtherSideDoesNotDenyTheDeletion(): void
     {
-        // Deny on the to-many side (Library.volumes) is the inverse of Volume.library, so it is
-        // the VOLUME whose deletion it blocks — even though Volume.library itself says Nullify.
-        $model = self::model(volumesRule: DeleteRule::denyDeleteRule, libraryRule: DeleteRule::nullifyDeleteRule);
-        $context = $this->context($model);
+        $context = $this->context(self::model());
+        $library = new DenyLibrary($context);
+        $library->code = "L-1";
         $volume = new DenyVolume($context);
         $volume->title = "V-1";
+        $volume->library = $library;
 
-        $provider = new BranchingSnapshotProvider(plain: self::storeSnapshot());
+        $provider = new BranchingSnapshotProvider(plain: self::storeSnapshot(), withExpressions: self::storeSnapshot(computedValue: 3));
         $conflicts = new DeleteRuleConflictDetector($provider)->conflictsForDeletion($volume, self::baseline());
 
-        $this->assertSame(1, $conflicts->count, "Volume.library's inverse (Library.volumes) denies the delete");
-        $this->assertSame(1, $provider->plainCalls, "the to-one branch reads a plain snapshot");
-        $this->assertSame(0, $provider->expressionCalls, "and never counts children");
+        $this->assertTrue($conflicts->isEmpty, "Library.volumes protects the Library, not its volumes");
+        $this->assertSame(0, $provider->plainCalls + $provider->expressionCalls, "and the store is not consulted");
     }
 
     /**
-     * The mirror of the previous case: with Deny moved to the to-one side, deleting the Library
-     * is what conflicts and deleting the Volume is free. Asserting both directions is what
-     * catches the rule being read off the near side instead of the inverse.
+     * The mirror of the previous case: with Deny moved to the to-one side, deleting the Volume is
+     * what conflicts and deleting the Library is free. Asserting both directions is what catches
+     * the rule being read off the inverse instead of the near side.
      *
      * @throws Exception
      */
     public function testMovingDenyToTheOtherSideMovesTheConflict(): void
     {
-        $model = self::model(volumesRule: DeleteRule::denyDeleteRule, libraryRule: DeleteRule::nullifyDeleteRule);
-        $context = $this->context($model);
-
+        $context = $this->context(self::model(volumesRule: DeleteRule::nullifyDeleteRule, libraryRule: DeleteRule::denyDeleteRule));
         $library = new DenyLibrary($context);
         $library->code = "L-1";
         $volume = new DenyVolume($context);
         $volume->title = "V-1";
+        $volume->library = $library;
 
-        $detector = new DeleteRuleConflictDetector(new BranchingSnapshotProvider(
-            plain: self::storeSnapshot(),
-            withExpressions: self::storeSnapshot(computedValue: 3),
-        ));
+        $provider = new BranchingSnapshotProvider(plain: self::storeSnapshot(), withExpressions: self::storeSnapshot(computedValue: 3));
+        $detector = new DeleteRuleConflictDetector($provider);
 
         $this->assertTrue($detector->conflictsForDeletion($library, self::baseline())->isEmpty, "nothing denies the Library now");
         $this->assertSame(1, $detector->conflictsForDeletion($volume, self::baseline())->count, "the Volume is the protected side instead");
+        $this->assertSame(1, $provider->plainCalls, "the to-one branch reads a plain snapshot");
+        $this->assertSame(0, $provider->expressionCalls, "and never counts children");
+    }
+
+    /**
+     * Deny only applies while the relationship holds a reference, on a to-one as on a to-many.
+     *
+     * @throws Exception
+     */
+    public function testAnEmptyToOneDoesNotDenyTheDeletion(): void
+    {
+        $context = $this->context(self::model(volumesRule: DeleteRule::nullifyDeleteRule, libraryRule: DeleteRule::denyDeleteRule));
+        $volume = new DenyVolume($context);
+        $volume->title = "V-1";
+
+        $conflicts = new DeleteRuleConflictDetector(new BranchingSnapshotProvider(plain: self::storeSnapshot()))->conflictsForDeletion($volume, self::baseline());
+
+        $this->assertTrue($conflicts->isEmpty, "a volume without a library has nothing that denies its deletion");
     }
 
     /**
@@ -318,7 +332,7 @@ final class DeleteRuleConflictDetectorTest extends TestCase
     public function testNonDenyRulesNeverConflict(): void
     {
         foreach ([DeleteRule::nullifyDeleteRule, DeleteRule::cascadeDeleteRule, DeleteRule::noActionDeleteRule] as $rule) {
-            $context = $this->context(self::model(libraryRule: $rule));
+            $context = $this->context(self::model(volumesRule: $rule));
             $library = new DenyLibrary($context);
             $library->code = "L-1";
 
@@ -341,9 +355,10 @@ final class DeleteRuleConflictDetectorTest extends TestCase
      */
     public function testAnObjectMissingFromTheStoreIsNotAConflict(): void
     {
-        $context = $this->context(self::model());
+        $context = $this->context(self::model(volumesRule: DeleteRule::nullifyDeleteRule, libraryRule: DeleteRule::denyDeleteRule));
         $volume = new DenyVolume($context);
         $volume->title = "V-1";
+        $volume->library = new DenyLibrary($context);
 
         // The null is the subject of this case, not an omission, so it is named even though it is
         // also the default; Rector's RemoveNullNamedArgOnNullDefaultParamRector would drop it.

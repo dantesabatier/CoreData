@@ -16,7 +16,6 @@ use Sabatier\CoreData\ManagedObjectContext;
 use Sabatier\CoreData\ManagedObjectModel;
 use Sabatier\CoreData\RelationshipDescription;
 use Sabatier\Foundation\ArrayClass;
-use Sabatier\Foundation\Predicates\Predicate;
 use Sabatier\Foundation\Set;
 
 /**
@@ -97,19 +96,6 @@ final class SQLPendingRelationshipChangesTest extends SQLMigrationTestCase
             self::entity("PendingVolume", PendingVolume::class, new ArrayClass([self::string("name"), self::relationship("shelf", "PendingShelf", "volumes", false)])),
         ]);
         return $model;
-    }
-
-    /**
-     * @template T of ManagedObject
-     * @param class-string<T> $className
-     * @return T
-     * @throws Exception
-     */
-    private function named(ManagedObjectContext $context, string $className, string $name): ManagedObject
-    {
-        $request = $className::fetchRequest();
-        $request->predicate = Predicate::format("name == %@", new ArrayClass([$name]));
-        return $context->fetch($request)->first;
     }
 
     /**

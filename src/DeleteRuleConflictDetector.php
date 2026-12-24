@@ -33,7 +33,7 @@ final readonly class DeleteRuleConflictDetector
      */
     private function conflictForRelationship(ManagedObject $object, RelationshipDescription $relationship, Dictionary $baselineSnapshot, ArrayClass $snapshotKeys): ?MergeConflict
     {
-        if ($relationship->inverseRelationship->deleteRule !== DeleteRule::denyDeleteRule) {
+        if ($relationship->deleteRule !== DeleteRule::denyDeleteRule) {
             return null;
         }
         if ($relationship->isToMany) {
@@ -47,6 +47,9 @@ final readonly class DeleteRuleConflictDetector
                 $storeSnapshot->removeValueForKey("computedValue");
                 return new MergeConflict($object, $storeSnapshot[ManagedObjectVersionKey], $baselineSnapshot[ManagedObjectVersionKey], $baselineSnapshot, $storeSnapshot);
             }
+            return null;
+        }
+        if ($object->valueForKey($relationship->name) === null) {
             return null;
         }
         $storeSnapshot = $this->snapshotProvider->snapshot($object, $snapshotKeys);

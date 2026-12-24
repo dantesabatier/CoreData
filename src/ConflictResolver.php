@@ -16,6 +16,8 @@ final class ConflictResolver
         $object->isSuppressingChangeNotifications = true;
         $object->isSuppressingKVO = true;
         $object->updateFromSnapshot($snapshot);
+        // The strategy decides which values prevail, never the version: what is written follows the row found in the store.
+        $object->version = $conflict instanceof MergeConflict ? $conflict->newVersionNumber + 1 : $snapshot[ManagedObjectVersionKey] ?? $object->version;
         $object->isSuppressingKVO = false;
         $object->awakeFromSnapshotEvents(SnapshotEventType::mergePolicy);
         $object->isSuppressingChangeNotifications = false;

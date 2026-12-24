@@ -131,6 +131,16 @@ final class SQLGenerator
             return $this->statement = null;
         }
     }
+    /** @var SQLStatement|null The part of a save that runs once its rows are inserted and their references are settled: the foreign keys the inserts left empty, the updates and the deletes. It is generated along with the statement. */
+    private(set) ?SQLStatement $completionStatement = null;
+    /** @var Dictionary<ManagedObject> The inserted objects no foreign key can point at yet. */
+    private Dictionary $unreferenceableObjects {
+        get => $this->unreferenceableObjects ??= new Dictionary();
+    }
+    /** @var ArrayClass<SQLStatement> */
+    private ArrayClass $foreignKeyStatements {
+        get => $this->foreignKeyStatements ??= new ArrayClass();
+    }
     private bool $useDistinct = false;
     private bool $autoDistinct = true;
     private bool $raisesForNotApplicableKeys = true;
@@ -157,41 +167,44 @@ final class SQLGenerator
         $requestContext = $this->requestContext;
         /** @var ArrayClass<SQLStatement> $statements */
         $statements = new ArrayClass();
+        /** @var ArrayClass<SQLStatement> $completionStatements */
+        $completionStatements = new ArrayClass();
         $model = $requestContext->sqlCore->model;
         if ($insertedObjects = $requestContext->request->insertedObjects) {
+            foreach ($insertedObjects as $insertedObject) {
+                $this->unreferenceableObjects[$insertedObject->objectID->hashValue] = $insertedObject;
+            }
             $dictionary = $this->groupedObjects($insertedObjects);
             foreach ($dictionary as $key => $value) {
                 if (!$value->isEmpty && ($entity = $model->entity($key))) {
                     $statements->append($this->newSQLStatementForSaveInsertChanges($entity, $value));
                 }
             }
+            $completionStatements->appendContentsOf($this->foreignKeyStatements);
         }
         if ($updatedObjects = $requestContext->request->updatedObjects) {
             $dictionary = $this->groupedObjects($updatedObjects);
             foreach ($dictionary as $key => $value) {
                 if (!$value->isEmpty && ($entity = $model->entity($key))) {
-                    $statements->append($this->newSQLStatementForSaveUpdateChanges($entity, $value));
+                    $completionStatements->append($this->newSQLStatementForSaveUpdateChanges($entity, $value));
                 }
             }
         }
         if ($deletedObjects = $requestContext->request->deletedObjects) {
             $dictionary = $this->groupedObjects($deletedObjects);
             foreach ($dictionary as $key => $value) {
+                if (!$value->isEmpty && ($entity = $model->entity($key)) && ($statement = $this->newSQLStatementForSaveReleaseChanges($entity, $value))) {
+                    $completionStatements->append($statement);
+                }
+            }
+            foreach ($dictionary as $key => $value) {
                 if (!$value->isEmpty && ($entity = $model->entity($key))) {
-                    $statements->append($this->newSQLStatementForSaveDeleteChanges($entity, $entity->entityDescription->isPersistentHistoryEntity ? $value->map(fn(PersistentHistoryTransaction $transaction): int => $transaction->transactionNumber) : $value->map(fn(ManagedObject $object): int|string => $object->objectID->referenceObject)));
+                    $completionStatements->append($this->newSQLStatementForSaveDeleteChanges($entity, $entity->entityDescription->isPersistentHistoryEntity ? $value->map(fn(PersistentHistoryTransaction $transaction): int => $transaction->transactionNumber) : $value->map(fn(ManagedObject $object): int|string => $object->objectID->referenceObject)));
                 }
             }
         }
-        if ($statements->isEmpty) {
-            return null;
-        }
-        if (SS_COREDATA_DISABLE_FOREIGN_KEY_CHECKS) :
-            if ($statements->contains(fn(SQLStatement $statement): bool => str_starts_with($statement->string, "INSERT"))) {
-                $statements->insertAt(new SQLStatement("/*!40014 SET @OLD_FOREIGN_KEY_CHECKS=@@FOREIGN_KEY_CHECKS, FOREIGN_KEY_CHECKS=0 */"), 0);
-                $statements->append(new SQLStatement("/*!40014 SET FOREIGN_KEY_CHECKS=@OLD_FOREIGN_KEY_CHECKS */"));
-            }
-        endif;
-        return SQLStatement::merging($statements);
+        $this->completionStatement = $completionStatements->isEmpty ? null : SQLStatement::merging($completionStatements);
+        return $statements->isEmpty ? null : SQLStatement::merging($statements);
     }
 
     private function newSQLStatementForSaveInsertChanges(SQLEntity $entity, ArrayClass $insertedObjects): SQLStatement
@@ -204,6 +217,27 @@ final class SQLGenerator
     {
         $this->prepareUpdateStatement($entity, $updatedObjects);
         return new SQLStatement($this->string, $this->arguments);
+    }
+
+    /**
+     * The database deletes one row at a time, and refuses the one that another still points at unless the rule says what to do with it. Rows deleted together are released first, so that no order among them matters.
+     * @param SQLEntity $entity
+     * @param ArrayClass<ManagedObject> $deletedObjects
+     * @return SQLStatement|null
+     */
+    private function newSQLStatementForSaveReleaseChanges(SQLEntity $entity, ArrayClass $deletedObjects): ?SQLStatement
+    {
+        if ($entity->isPersistentHistoryEntity) {
+            return null;
+        }
+        $foreignKeys = $entity->foreignKeyColumns->filter(fn(SQLForeignKey $foreignKey): bool => match ($foreignKey->relationshipDescription->inverseRelationship->deleteRule) {
+            DeleteRule::noActionDeleteRule, DeleteRule::denyDeleteRule => true,
+            default => false
+        });
+        if ($foreignKeys->isEmpty) {
+            return null;
+        }
+        return new SQLStatement("UPDATE `$entity->tableName` SET {$foreignKeys->map(fn(SQLForeignKey $foreignKey): string => "`$foreignKey->columnName` = NULL")->join(", ")} WHERE `{$entity->primaryKey->columnName}` IN (" . ArrayClass::repeating("?", $deletedObjects->count)->join(",") . ")", $deletedObjects->map(fn(ManagedObject $object): int|string => $object->objectID->referenceObject));
     }
 
     private function newSQLStatementForSaveDeleteChanges(SQLEntity $entity, ArrayClass $deletedObjects): SQLStatement
@@ -1934,7 +1968,13 @@ final class SQLGenerator
                 }
             }
         }
+        /** @var SQLSaveChangesRequestContext $requestContext */
+        $requestContext = $this->requestContext;
         foreach ($insertedObjects as $insertedObject) {
+            // The database checks each row as it is written, so from here on the ones that follow can point at this one, and so can the row itself. One that may collide with a stored row is the exception: its reference is not known until the collision is resolved.
+            if (!$requestContext->canCollide($insertedObject)) {
+                $this->unreferenceableObjects->removeValueForKey($insertedObject->objectID->hashValue);
+            }
             foreach ($columnNames as $columnName) {
                 $property = $entity->propertiesByName[$columnName] ?? $entity->compositeAttributeNameToSQLProperty[$columnName];
                 if ($property instanceof SQLPrimaryKey) {
@@ -1952,7 +1992,13 @@ final class SQLGenerator
                     }
                     if ($value instanceof ManagedObjectID) {
                         assert(!$value->isTemporaryID, "Invalid argument: \"$property->columnName\" cannot be a temporary ID");
-                        $value = $value->referenceObject;
+                        if ($this->unreferenceableObjects->offsetExists($value->hashValue)) {
+                            // Bound by their IDs, because a collision changes the reference between the insert and this statement.
+                            $this->foreignKeyStatements->append(new SQLStatement("UPDATE `$entity->tableName` SET `$property->columnName` = ? WHERE `{$entity->primaryKey->columnName}` = ?", new ArrayClass([$value, $insertedObject->objectID])));
+                            $value = null;
+                        } else {
+                            $value = $value->referenceObject;
+                        }
                     }
                     $arguments->append($value);
                 }
@@ -1979,13 +2025,15 @@ final class SQLGenerator
     {
         /** @var ArrayClass<mixed> $arguments */
         $arguments = new ArrayClass();
-        /** @var Set<string> $columnNames */
-        $columnNames = new Set();
+        /** @var Dictionary<ArrayClass<ManagedObject>> $objectsByColumnName The objects that write each column. An object fetched without an attribute holds nothing for it, so a column that only another object changed keeps what the row has. */
+        $objectsByColumnName = new Dictionary();
         foreach ($updatedObjects as $updatedObject) {
             foreach ($entity->properties as $property) {
                 $key = $property->name;
+                /** @var ArrayClass<string> $columnNames */
+                $columnNames = new ArrayClass();
                 if ($property instanceof SQLOptLockKey) {
-                    $columnNames->insert($key);
+                    $columnNames->append($key);
                 } elseif ($property instanceof SQLAttribute && !$property->isDerivedAttribute || $property instanceof SQLToOne) {
                     $exist = $updatedObject->changedValuesForCurrentEvent()->offsetExists($key);
                     if ($property instanceof SQLToOne) {
@@ -1996,15 +2044,19 @@ final class SQLGenerator
                             $key = $property->foreignKey->columnName;
                         }
                         if ($property instanceof SQLAttribute && $property->isCompositeAttribute) {
-                            $columnNames->formUnion($entity->byMappingByCompositeNameAssociationTable[$property->name]?->values?->map(fn(SQLAttribute $attribute): string => $attribute->columnName) ?? []);
+                            $columnNames->appendContentsOf($entity->byMappingByCompositeNameAssociationTable[$property->name]?->values?->map(fn(SQLAttribute $attribute): string => $attribute->columnName) ?? []);
                         } else {
-                            $columnNames->insert($key);
+                            $columnNames->append($key);
                         }
                     }
                 }
+                foreach ($columnNames as $columnName) {
+                    $objectsByColumnName[$columnName] ??= new ArrayClass();
+                    $objectsByColumnName[$columnName]?->append($updatedObject);
+                }
             }
         }
-        $this->string = "UPDATE `$entity->tableName` SET {$columnNames->map(fn(string $columnName): string => "`$columnName` = (CASE {$updatedObjects->map(function(ManagedObject $object) use ($entity, $columnName, &$arguments): string {
+        $this->string = "UPDATE `$entity->tableName` SET {$objectsByColumnName->keys->map(fn(string $columnName): string => "`$columnName` = (CASE {$objectsByColumnName[$columnName]?->map(function(ManagedObject $object) use ($entity, $columnName, &$arguments): string {
             /** @var SQLProperty $property */
             $property = $entity->propertiesByName[$columnName] ?? $entity->compositeAttributeNameToSQLProperty[$columnName] ?? fatal_error("Invalid argument: \"{$entity->entityDescription->name}\" does not contains a property named \"$columnName\"");
             if ($property instanceof SQLOptLockKey) {
@@ -2149,10 +2201,11 @@ final class SQLGenerator
             $name = $object->entity->name;
             foreach ($object->entity->relationshipsByName as $relationship) {
                 // Only a to-one carries the foreign key, so only it depends on the other row.
-                if ($relationship->isToMany || $object->primitiveValueForKey($relationship->name) === null) {
+                if ($relationship->isToMany || !($value = $object->primitiveValueForKey($relationship->name))) {
                     continue;
                 }
-                $destination = $relationship->destinationEntity->name;
+                // The groups are named after the entity of their objects, which can be a subentity of the destination.
+                $destination = $value instanceof ManagedObject || $value instanceof ManagedObjectID ? $value->entityName : $relationship->destinationEntity->name;
                 if ($destination !== $name && $dependencies->offsetExists($destination)) {
                     $dependencies[$name]?->insert($destination);
                 }
@@ -2163,7 +2216,7 @@ final class SQLGenerator
         while (!$dependencies->isEmpty) {
             $ready = $dependencies->keys->filter(fn(string $name): bool => !$dependencies[$name]?->contains(fn(string $destination): bool => $dependencies->offsetExists($destination)))->sort();
             if ($ready->isEmpty) {
-                // A cycle satisfies no order; take them by name rather than drop them.
+                // A cycle satisfies no order; take them by name rather than drop them. The foreign keys left behind are completed after the inserts.
                 $ready = $dependencies->keys->sort();
             }
             foreach ($ready as $name) {

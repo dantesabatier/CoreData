@@ -271,6 +271,10 @@ class ManagedObject extends ObjectClass implements FetchRequestResult, Hashable
     private SnapshotValueMapper $snapshotValueMapper {
         get => $this->snapshotValueMapper ??= new SnapshotValueMapper($this->managedObjectContext->persistentStoreCoordinator?->persistentStoreForObject($this) ?? fatal_error("Persistent store coordinator cannot be null"), $this->managedObjectContext);
     }
+    /** @var bool An object saved by its context already holds its values, although no fetch has awakened it. Until then the store is still filling the object in, and an assignment is not a change. */
+    private bool $isHydrated {
+        get => $this->isAwakeFromFetch || $this->committedSnapshot !== null;
+    }
     /** @internal */
     public bool $isStable {
         get => $this->faultingState === ManagedObjectFaultingStateStable && !$this->isFault;
@@ -421,7 +425,12 @@ class ManagedObject extends ObjectClass implements FetchRequestResult, Hashable
      */
     private function genericUpdateFromSnapshot(Dictionary $snapshot): void
     {
+        $version = $this->version;
         $this->setValuesForKeys($this->snapshotValueMapper->mapSnapshot($this, $snapshot));
+        // The version of an object with pending changes is the one its save is about to write. A row read meanwhile, to fulfill the fault of another object, still carries the previous one, and taking it would make the next save conflict with this one.
+        if ($this->version < $version && $this->managedObjectContext->updatedObjects->containsElement($this)) {
+            $this->version = $version;
+        }
     }
 
     /**
@@ -926,7 +935,7 @@ class ManagedObject extends ObjectClass implements FetchRequestResult, Hashable
                         |> (fn(string $x): string => sprintf("invalid argument: %s->%s expecting \"%s|%s|null\", \"%s\" given", $this->entityName, $key, ManagedObject::class, ManagedObjectID::class, $x))
                         |> fatal_error(...);
                 $current = $this->primitiveValueForKey($key);
-                if (!$this->isSuppressingKVO && !$this->isSuppressingChangeNotifications && $this->isAwakeFromFetch && $this->isInserted) {
+                if (!$this->isSuppressingKVO && !$this->isSuppressingChangeNotifications && $this->isInserted && $this->isHydrated) {
                     $current = $this->valueForKey($key);
                 }
                 if ($current instanceof Value) {
@@ -940,7 +949,7 @@ class ManagedObject extends ObjectClass implements FetchRequestResult, Hashable
                     $changeKind = KeyValueChange::insertion;
                 } elseif ($current !== null && $value === null) {
                     $changeKind = KeyValueChange::removal;
-                } elseif (!($current instanceof ManagedObject ? $current->objectID : $current)?->isEqual($value instanceof ManagedObject ? $value->objectID : $value)) {
+                } elseif ($current !== null && !($current instanceof ManagedObject ? $current->objectID : $current)->isEqual($value instanceof ManagedObject ? $value->objectID : $value)) {
                     $changeKind = KeyValueChange::replacement;
                 } else {
                     $changeKind = KeyValueChange::setting;
@@ -948,12 +957,13 @@ class ManagedObject extends ObjectClass implements FetchRequestResult, Hashable
                 if ($value instanceof ManagedObjectID) {
                     $value = $this->managedObjectContext->object($value);
                 }
+                $isAssignment = $changeKind !== KeyValueChange::setting && !$this->isSuppressingKVO && !$this->isSuppressingChangeNotifications && (!$this->isInserted || $this->isHydrated);
+                if ($isAssignment && $current instanceof ManagedObjectID) {
+                    $current = $this->managedObjectContext->object($current);
+                }
                 if ($inverseRelationship->isToMany) {
-                    if ($changeKind !== KeyValueChange::setting && !$this->isSuppressingKVO && !$this->isSuppressingChangeNotifications && (!$this->isInserted || $this->isAwakeFromFetch)) {
+                    if ($isAssignment) {
                         // An unread inverse stays a fault, on the owner left as on the owner gained: inserting into it would leave it holding only the receiver, and reading it would load every member just to move one. The context reconciles the receiver when the fault fires, from the to-one it holds in memory.
-                        if ($current instanceof ManagedObjectID) {
-                            $current = $this->managedObjectContext->object($current);
-                        }
                         if ($current instanceof ManagedObject && (!$current->isInserted || !$current->hasFaultForRelationshipNamed($inverseRelationship->name))) {
                             /** @var FaultingSet $previous */
                             $previous = $current->mutableSetValueForKey($inverseRelationship->name);
@@ -982,14 +992,27 @@ class ManagedObject extends ObjectClass implements FetchRequestResult, Hashable
                         }
                     }
                     $this->setPrimitiveValueForKey($value?->objectID, $property->name);
-                } elseif ($value instanceof ManagedObject) {
+                } elseif ($isAssignment) {
+                    // Each side of a one-to-one has a key of its own, so whoever loses its partner is told as well as the one that gains it. Left alone, two rows would claim the same object, and deleting the former partner would take it along.
+                    if ($current instanceof ManagedObject && $current->valueForKey($inverseRelationship->name)?->isEqual($this)) {
+                        $current->assignInverse(null, $inverseRelationship->name);
+                    }
+                    if ($value instanceof ManagedObject && !($holder = $value->valueForKey($inverseRelationship->name))?->isEqual($this)) {
+                        if ($holder instanceof ManagedObject && $holder->valueForKey($key)?->isEqual($value)) {
+                            $holder->assignInverse(null, $key);
+                        }
+                        $value->assignInverse($this, $inverseRelationship->name);
+                    }
+                } elseif ($value instanceof ManagedObject && (!$this->isSuppressingKVO || !$value->changedValuesForCurrentEvent->offsetExists($inverseRelationship->name))) {
+                    // The other side of a one-to-one is written too, except from a row being read when that side has been assigned since the last save.
                     $value->setPrimitiveValueForKey($this->objectID, $inverseRelationship->name);
                 }
                 $change = $value;
                 $notifiedChange = $value;
             }
             $this->willChangeValueForKey($key, $changeKind, $notifiedChange ?? $change);
-            $this->setPrimitiveValueForKey($value, $key);
+            // A plain null means that nobody has read the to-one, and reading it would bring back the object it was just cleared of.
+            $this->setPrimitiveValueForKey($value === null && !$this->isSuppressingKVO && !$this->isSuppressingChangeNotifications ? Nil::nil() : $value, $key);
             $this->didChangeValueForKey($key, $changeKind, $notifiedChange ?? $value);
         } elseif ($this->hasProperty($key)) {
             $this->willChangeValueForKey($key, KeyValueChange::replacement, $value);
@@ -998,6 +1021,16 @@ class ManagedObject extends ObjectClass implements FetchRequestResult, Hashable
         } else {
             parent::setValueForKey($value, $key);
         }
+    }
+
+    /** The other side is assigned rather than written primitively, because its row has to be saved too. */
+    private function assignInverse(?ManagedObject $value, string $key): void
+    {
+        $changeKind = $value === null ? KeyValueChange::removal : KeyValueChange::replacement;
+        $this->updateDirtyState($value, $key);
+        $this->willChangeValueForKey($key, $changeKind, $value);
+        $this->setPrimitiveValueForKey($value ?? Nil::nil(), $key);
+        $this->didChangeValueForKey($key, $changeKind, $value);
     }
 
     /** @internal */

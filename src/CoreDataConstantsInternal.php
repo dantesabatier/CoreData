@@ -12,6 +12,6 @@ namespace Sabatier\CoreData;
 
 /** @var bool Temporarily used to test the functionality of the XML store. */
 const SS_COREDATA_DEBUG_XML_STORE = false;
-/** @var bool Temporarily used to bypass SQL Store foreign key checks, but we need to implement a save plan. */
+/** @var bool Adds the foreign keys of a schema without checking the rows already stored. A save never bypasses them. */
 const SS_COREDATA_DISABLE_FOREIGN_KEY_CHECKS = true;
 const SS_COREDATA_USES_RELATIONSHIPS_SORT_DESCRIPTORS = true;

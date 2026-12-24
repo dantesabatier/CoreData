@@ -56,7 +56,7 @@ final class ManagedObjectContext extends ObjectClass
                 $this->storeRemovalObserver = null;
             }
             if ($value) {
-                // The notification center is a singleton: a block that retained the context would keep it, its model and its objects alive until the process ends. Hence a static block reaching the context through a weak reference, like a [weak self].
+                // The notification center is a singleton: a block that retained the context would keep it, its model and its objects alive until the process ends. Hence, a static block reaching the context through a weak reference, like a [weak self].
                 $context = WeakReference::create($this);
                 $this->storeRemovalObserver = NotificationCenter::default()->addObserverForName(PersistentStoreCoordinatorWillRemoveStore, $value, static function (Notification $notification) use ($context): void {
                     $self = $context->get();
@@ -98,9 +98,13 @@ final class ManagedObjectContext extends ObjectClass
     private Dictionary $byHashAssociationTable {
         get => $this->byHashAssociationTable ??= new Dictionary();
     }
+    /** @var ArrayClass<ManagedObject> The registered objects, without the comparison of every object against every other that building the $registeredObjects set costs. The table is keyed by hash, so its values are already distinct. */
+    private ArrayClass $liveObjects {
+        get => $this->byHashAssociationTable->values->compactMap(fn(ManagedObject|WeakReference $object): ?ManagedObject => $object instanceof WeakReference ? $object->get() : $object);
+    }
     /** @var Set<ManagedObject> $registeredObjects The set of objects registered with the context. */
     public Set $registeredObjects {
-        get => new Set($this->byHashAssociationTable->values->compactMap(fn(ManagedObject|WeakReference $object): ?ManagedObject => $object instanceof WeakReference ? $object->get() : $object));
+        get => new Set($this->liveObjects);
     }
     /** @var bool A Boolean value that indicates whether the context keeps strong references to all registered managed objects. If set to true, the receiver keeps strong references to all registered managed objects. If set to false, then the receiver keeps strong references to registered objects only when they are inserted, updated, deleted, or locked. The default is true. */
     public bool $retainsRegisteredObjects = true;
@@ -192,11 +196,16 @@ final class ManagedObjectContext extends ObjectClass
             if (!$inverseRelationship->isToMany) {
                 $destinationEntity = $relationship->destinationEntity;
                 // The store answers with what is saved. A member inserted or reassigned in this context is only in memory, in the to-one it holds, and setValueForKey() leaves an unread inverse as a fault instead of adding it there.
-                // Read from the association table rather than $registeredObjects: that getter builds a Set, which compares every object against every other, and a serialization fires this on each to-many it reads. The table is keyed by hash, so its values are already distinct.
-                $this->byHashAssociationTable->values->compactMap(fn(ManagedObject|WeakReference $object): ?ManagedObject => $object instanceof WeakReference ? $object->get() : $object)->filter(fn(ManagedObject $object): bool => ($destinationEntity->isAbstract ? $object->entity->isKindOf($destinationEntity) : $object->entity->isEqual($destinationEntity)) && ($this->insertedObjects->containsElement($object) || $object->changedValuesForCurrentEvent()->offsetExists($inverseRelationship->name)))->forEach(function (ManagedObject $object) use ($members, $inverseRelationship, $objectID): void {
+                // Read from $liveObjects rather than $registeredObjects, because a serialization fires this on each to-many it reads.
+                $this->liveObjects->filter(fn(ManagedObject $object): bool => $object->entity->isKindOf($destinationEntity) && ($this->insertedObjects->containsElement($object) || $object->changedValuesForCurrentEvent()->offsetExists($inverseRelationship->name)))->forEach(function (ManagedObject $object) use ($members, $destinationEntity, $inverseRelationship, $objectID): void {
                     $owner = $object->primitiveValueForKey($inverseRelationship->name);
                     $ownerID = $owner instanceof ManagedObject ? $owner->objectID : $owner;
-                    $ownerID instanceof ManagedObjectID && $ownerID->isEqual($objectID) ? $members->insert($object->objectID) : $members->remove($object->objectID);
+                    if (!$ownerID instanceof ManagedObjectID || !$ownerID->isEqual($objectID)) {
+                        // Whatever its entity: the store does answer with the subentities it holds, and one that has left would be deleted along with its former owner.
+                        $members->remove($object->objectID);
+                    } elseif ($destinationEntity->isAbstract || $object->entity->isEqual($destinationEntity)) {
+                        $members->insert($object->objectID);
+                    }
                 });
             }
             $value = new FaultingSet($this->object($objectID), $relationship);
@@ -266,11 +275,40 @@ final class ManagedObjectContext extends ObjectClass
         $this->processingChanges = true;
         $result = $this->executePersistentStoreRequest($request);
         $this->processingChanges = false;
-        foreach ($this->deletedObjects as $deletedObject) {
+        $deletedObjects = clone $this->deletedObjects;
+        foreach ($deletedObjects as $deletedObject) {
             $this->refault($deletedObject);
             $this->unregister($deletedObject);
         }
+        if (!$deletedObjects->isEmpty) {
+            $this->releaseReferences($deletedObjects);
+        }
         return $result;
+    }
+
+    /**
+     * The store cleared the to-ones that pointed at the deleted rows. An object still in memory keeps the old value, and its next update would write it back.
+     * @param Set<ManagedObject> $deletedObjects
+     */
+    private function releaseReferences(Set $deletedObjects): void
+    {
+        $hashValues = $deletedObjects->reduce(new Dictionary(),
+            /**
+             * @param Dictionary<bool> $hashValues
+             * @param ManagedObject $object
+             * @return Dictionary<bool>
+             */
+            function (Dictionary $hashValues, ManagedObject $object): Dictionary {
+                $hashValues[$object->objectID->hashValue] = true;
+                return $hashValues;
+            });
+        foreach ($this->liveObjects as $object) {
+            foreach ($object->modeledRelationships as $relationship) {
+                if (!$relationship->isToMany && ($destinationID = $this->toOneDestinationID($object, $relationship)) && $hashValues->offsetExists($destinationID->hashValue)) {
+                    $object->setPrimitiveValueForKey(null, $relationship->name);
+                }
+            }
+        }
     }
 
     private function executeBatchInsertRequest(BatchInsertRequest $request): BatchInsertResult
@@ -482,6 +520,7 @@ final class ManagedObjectContext extends ObjectClass
      * @param ManagedObjectID $oid
      * @param PropertyDescription $property
      * @return bool
+     * @throws Exception
      */
     public function shouldHandleInaccessibleFault(ManagedObject $fault, ManagedObjectID $oid, PropertyDescription $property): bool
     {
@@ -509,6 +548,7 @@ final class ManagedObjectContext extends ObjectClass
     /**
      * Specifies an object that should be removed from its persistent store when changes are committed.
      * @param ManagedObject $object A managed object.
+     * @throws Exception
      */
     public function delete(ManagedObject $object): void
     {
@@ -521,6 +561,10 @@ final class ManagedObjectContext extends ObjectClass
         }
         $this->transitionToDeletedState($object);
         $this->processCascadeDeletions($object);
+        // Forgotten only now, because the cascade is found through the relationships that forgetting it empties.
+        if (!$object->isInserted) {
+            $this->forget($object);
+        }
     }
 
     /**
@@ -534,23 +578,54 @@ final class ManagedObjectContext extends ObjectClass
         $this->updatedObjects->remove($object);
         if ($object->isInserted) {
             $this->deletedObjects->insert($object);
-        } else {
-            $this->forget($object);
         }
     }
 
     /**
-     * Its pending changes go too: processing them would register a stand-in under its ID, which every walk over the registered objects then meets.
+     * Its pending changes go too, and those of others that mention it: processing them would register a stand-in under its ID, which every walk over the registered objects then meets, or bring the object back to be saved.
+     * @throws Exception
      */
     private function forget(ManagedObject $object): void
     {
+        $this->unlink($object);
         $node = new IncrementalStoreNode($object->objectID, new Dictionary());
-        $this->unprocessedInserts->remove($node);
-        $this->unprocessedDeletes->remove($node);
-        $this->unprocessedChanges->remove($node);
+        foreach ([$this->unprocessedInserts, $this->unprocessedDeletes, $this->unprocessedChanges] as $changes) {
+            $changes->remove($node);
+            foreach ($changes as $change) {
+                $change->values->forEach(function (mixed $value, string $key) use ($change, $object): void {
+                    if ($value instanceof Set && $value->containsElement($object)) {
+                        // A set of its own: the reported one can be the relationship itself.
+                        $change->values[$key] = new Set($value->filter(fn(ManagedObject $managedObject): bool => $managedObject !== $object));
+                    }
+                });
+            }
+        }
         $this->unregister($object);
     }
 
+    /**
+     * No row will ever exist for an object that is forgotten, so whoever points at it lets it go now. For a deleted row the store does the same.
+     * @throws Exception
+     */
+    private function unlink(ManagedObject $object): void
+    {
+        foreach ($object->modeledRelationships as $relationship) {
+            $inverseRelationship = $relationship->inverseRelationship;
+            $value = $object->valueForKey($relationship->name);
+            foreach ($value instanceof Set ? clone $value : new Set($value ? [$value] : []) as $member) {
+                if ($inverseRelationship->isToMany) {
+                    $member->mutableSetValueForKey($inverseRelationship->name)->remove($object);
+                } elseif ($this->toOneDestinationID($member, $inverseRelationship)?->isEqual($object->objectID)) {
+                    $member->setPrimitiveValueForKey(Nil::nil(), $inverseRelationship->name);
+                    $this->transitionToUnlinkedState($member);
+                }
+            }
+        }
+    }
+
+    /**
+     * @throws Exception
+     */
     private function processCascadeDeletions(ManagedObject $object): void
     {
         foreach ($object->modeledRelationships as $modeledRelationship) {
@@ -562,11 +637,27 @@ final class ManagedObjectContext extends ObjectClass
             }
             $set = $value instanceof Set ? $value : new Set([$value]);
             $this->applyDeleteToValue($set);
+            $this->applyDeleteToPendingSubentities($object, $modeledRelationship);
         }
     }
 
     /**
+     * A to-many whose destination is concrete leaves out the subentities assigned to its owner in this context. The store deletes their rows all the same, because its key speaks of the table, so the context has to know.
+     * @throws Exception
+     */
+    private function applyDeleteToPendingSubentities(ManagedObject $object, RelationshipDescription $relationship): void
+    {
+        $destinationEntity = $relationship->destinationEntity;
+        $inverseRelationship = $relationship->inverseRelationship;
+        if (!$relationship->isToMany || $inverseRelationship->isToMany || $destinationEntity->isAbstract || $destinationEntity->subentities->isEmpty) {
+            return;
+        }
+        $this->liveObjects->filter(fn(ManagedObject $member): bool => $member->entity->isKindOf($destinationEntity) && $this->toOneDestinationID($member, $inverseRelationship)?->isEqual($object->objectID) === true)->forEach($this->delete(...));
+    }
+
+    /**
      * @param Set<ManagedObject> $set
+     * @throws Exception
      */
     private function applyDeleteToValue(Set $set): void
     {
@@ -741,7 +832,9 @@ final class ManagedObjectContext extends ObjectClass
      */
     private function transitionToUnlinkedState(ManagedObject $object): void
     {
-        $this->deletedObjects->remove($object);
+        if ($this->deletedObjects->containsElement($object)) {
+            return;
+        }
         if ($object->isInserted) {
             $this->insertedObjects->remove($object);
             $this->updatedObjects->insert($object);
@@ -758,48 +851,49 @@ final class ManagedObjectContext extends ObjectClass
      */
     private function processPendingDeletions(Set $deletions, RelationshipDescription $relationship, ManagedObject $object): void
     {
+        // The delete rule speaks of deleting the object, and a to-one that was cleared has to be written whatever it says.
+        if (!$relationship->isToMany) {
+            $object->setPrimitiveValueForKey(Nil::nil(), $relationship->name);
+            $this->transitionToUnlinkedState($object);
+            return;
+        }
         $inverseRelationship = $relationship->inverseRelationship;
         $deleteRule = $relationship->deleteRule;
         if ($deleteRule === DeleteRule::nullifyDeleteRule) {
-            if ($relationship->isToMany) {
-                if ($inverseRelationship->isToMany) {
-                    $this->transitionToUnlinkedState($object);
-                    foreach ($deletions as $deletion) {
-                        $set = $deletion->mutableSetValueForKey($inverseRelationship->name);
-                        $set->remove($object);
-                        $deletion->setPrimitiveValueForKey($set, $inverseRelationship->name);
-                        $this->transitionToUnlinkedState($deletion);
-                    }
-                    $store = $object->objectID->persistentStore;
-                    if ($store instanceof SQLCore) {
-                        /** @var SQLEntity $entity */
-                        $entity = $store->model->entitiesByName[$object->entity->name];
-                        if ($manyToMany = $entity->manyToManyRelationships->first(fn(SQLManyToMany $manyToMany): bool => $manyToMany->relationshipDescription->isEqual($relationship))) {
-                            $updateTracker = new SQLCorrelationTableUpdateTracker($manyToMany);
-                            $updateTracker->track($object->objectID, deletes: $deletions);
-                        }
-                    }
-                } else {
-                    $set = $object->mutableSetValueForKey($relationship->name);
-                    $set->subtract($deletions);
-                    $object->setPrimitiveValueForKey($set, $relationship->name);
-                    $this->transitionToUnlinkedState($object);
-                    foreach ($deletions as $deletion) {
-                        // Only clear a to-one that still points back here. Assigning a to-one maintains the inverse, so the removal being processed may be the old owner losing a member that has already been given a new one; blanking it then would undo the assignment that caused this removal in the first place.
-                        if ($this->toOneDestinationID($deletion, $inverseRelationship)?->isEqual($object->objectID)) {
-                            $deletion->setPrimitiveValueForKey(Nil::nil(), $inverseRelationship->name);
-                        }
-                        $this->transitionToUnlinkedState($deletion);
+            if ($inverseRelationship->isToMany) {
+                $this->transitionToUnlinkedState($object);
+                foreach ($deletions as $deletion) {
+                    $set = $deletion->mutableSetValueForKey($inverseRelationship->name);
+                    $set->remove($object);
+                    $deletion->setPrimitiveValueForKey($set, $inverseRelationship->name);
+                    $this->transitionToUnlinkedState($deletion);
+                }
+                $store = $object->objectID->persistentStore;
+                if ($store instanceof SQLCore) {
+                    /** @var SQLEntity $entity */
+                    $entity = $store->model->entitiesByName[$object->entity->name];
+                    if ($manyToMany = $entity->manyToManyRelationships->first(fn(SQLManyToMany $manyToMany): bool => $manyToMany->relationshipDescription->isEqual($relationship))) {
+                        $updateTracker = new SQLCorrelationTableUpdateTracker($manyToMany);
+                        $updateTracker->track($object->objectID, deletes: $deletions);
                     }
                 }
             } else {
-                $object->setPrimitiveValueForKey(Nil::nil(), $relationship->name);
+                $set = $object->mutableSetValueForKey($relationship->name);
+                $set->subtract($deletions);
+                $object->setPrimitiveValueForKey($set, $relationship->name);
                 $this->transitionToUnlinkedState($object);
+                foreach ($deletions as $deletion) {
+                    // Only clear a to-one that still points back here. Assigning a to-one maintains the inverse, so the removal being processed may be the old owner losing a member that has already been given a new one; blanking it then would undo the assignment that caused this removal in the first place.
+                    if ($this->toOneDestinationID($deletion, $inverseRelationship)?->isEqual($object->objectID)) {
+                        $deletion->setPrimitiveValueForKey(Nil::nil(), $inverseRelationship->name);
+                    }
+                    $this->transitionToUnlinkedState($deletion);
+                }
             }
         } elseif ($deleteRule === DeleteRule::cascadeDeleteRule) {
-            foreach ($deletions as $deletion) {
+            foreach (clone $deletions as $deletion) {
                 // A member that already belongs to another owner was moved, not orphaned.
-                if ($relationship->isToMany && !$inverseRelationship->isToMany && ($owner = $this->toOneDestinationID($deletion, $inverseRelationship)) && !$owner->isEqual($object->objectID)) {
+                if (!$inverseRelationship->isToMany && ($owner = $this->toOneDestinationID($deletion, $inverseRelationship)) && !$owner->isEqual($object->objectID)) {
                     continue;
                 }
                 $this->delete($deletion);
@@ -815,7 +909,12 @@ final class ManagedObjectContext extends ObjectClass
      */
     private function processPendingUpdates(Set $updates, RelationshipDescription $relationship, ManagedObject $object): void
     {
-        $this->updatedObjects->formUnion($updates->filter(fn(ManagedObject $managedObject): bool => !$managedObject->isDeleted));
+        $updates = $updates->filter(fn(ManagedObject $managedObject): bool => !$managedObject->isDeleted);
+        $this->updatedObjects->formUnion($updates);
+        // A to-many announces the members it gains as insertions, but a to-one that replaces its value reports only the replacement, so a new object is recognized here. The store is asked only about an object with changes, because for one that has not been read the answer costs a query.
+        if (!$relationship->isToMany) {
+            $this->insertedObjects->formUnion($updates->filter(fn(ManagedObject $managedObject): bool => !$managedObject->changedValuesForCurrentEvent()->isEmpty && !$managedObject->isInserted));
+        }
     }
 
     /**
@@ -836,7 +935,8 @@ final class ManagedObjectContext extends ObjectClass
                 }
             }
         }
-        foreach ($this->unprocessedDeletes as $unprocessedDelete) {
+        // Deleting an orphan can withdraw some of the changes that are still waiting.
+        while ($unprocessedDelete = $this->unprocessedDeletes->popFirst()) {
             $object = $this->object($unprocessedDelete->objectID);
             foreach ($object->persistentProperties as $property) {
                 if (($value = $unprocessedDelete->valueForProperty($property)) && $property instanceof RelationshipDescription) {
@@ -1206,7 +1306,8 @@ final class ManagedObjectContext extends ObjectClass
         }
         $updatedObjects = clone $this->updatedObjects;
         foreach ($updatedObjects as $updatedObject) {
-            $updatedObject->version += 1;
+            // The values applied to the object may bring the version of an older reading; the row follows the one read from the store.
+            $updatedObject->version = max($updatedObject->version, (int)($updatedObject->originalSnapshot[ManagedObjectVersionKey] ?? 0)) + 1;
         }
     }
 

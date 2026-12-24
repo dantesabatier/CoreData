@@ -288,6 +288,18 @@ final class SQLConnection
     }
 
     /**
+     * PDO raises only the failure of the first of the statements sent together. The others surface when their results are read, and left unread they would let the transaction commit what came before them.
+     * @throws Exception
+     */
+    public function executeAll(SQLStatement $statement): void
+    {
+        $pdoStatement = $this->execute($statement);
+        /** @noinspection PhpStatementHasEmptyBodyInspection */
+        while ($pdoStatement->nextRowset()) {
+        }
+    }
+
+    /**
      * @throws Exception
      */
     private function tableHasRows(/** @noinspection PhpSameParameterValueInspection */ string $tableName): bool
@@ -314,7 +326,7 @@ final class SQLConnection
         $this->execute($statement);
         $valueTransformer = ValueTransformer::valueTransformerForName(SecureUnarchiveFromDataTransformerName);
         $statement = SQLStatement::merging($requestContext->affectedObjectIDs->map(fn(ManagedObjectID $objectID): SQLStatement => new SQLStatement("INSERT INTO `PersistentHistoryChange` (`changedObjectID`, `changeType`, `transactionID`) VALUES (?, ?, ?)", new ArrayClass([$valueTransformer?->transformedValue($objectID), PersistentHistoryChangeType::delete, $transactionID]))));
-        $this->execute($statement);
+        $this->executeAll($statement);
     }
 
     /**
@@ -328,7 +340,7 @@ final class SQLConnection
         $this->execute($statement);
         $valueTransformer = ValueTransformer::valueTransformerForName(SecureUnarchiveFromDataTransformerName);
         $statement = SQLStatement::merging($updatedObjectIDs->map(fn(ManagedObjectID $objectID): SQLStatement => new SQLStatement("INSERT INTO `PersistentHistoryChange` (`changedObjectID`, `changeType`, `updatedProperties`, `transactionID`) VALUES (?, ?, ?, ?)", new ArrayClass([$valueTransformer?->transformedValue($objectID), PersistentHistoryChangeType::update, $valueTransformer?->transformedValue($updatedAttributes), $transactionID]))));
-        $this->execute($statement);
+        $this->executeAll($statement);
     }
 
     /**
@@ -341,7 +353,7 @@ final class SQLConnection
         $statement = new SQLStatement("INSERT INTO `PersistentHistoryTransaction` (`transactionID`, `author`, `bundleID`, `contextName`, `processID`, `storeID`) VALUES (?, ?, ?, ?, ?, ?)", new ArrayClass([$transactionID, $requestContext->context->transactionAuthor, $this->bundleID, $requestContext->context->name, ProcessInfo::processInfo()->globallyUniqueString, $requestContext->sqlCore->identifier]));
         $this->execute($statement);
         $statement = SQLStatement::merging($insertedObjectIDs->map(fn(ManagedObjectID $objectID): SQLStatement => new SQLStatement("INSERT INTO `PersistentHistoryChange` (`changedObjectID`, `changeType`, `transactionID`) VALUES (?, ?, ?)", new ArrayClass([ValueTransformer::valueTransformerForName(SecureUnarchiveFromDataTransformerName)?->transformedValue($objectID), PersistentHistoryChangeType::insert, $transactionID]))));
-        $this->execute($statement);
+        $this->executeAll($statement);
     }
 
     /**
@@ -371,7 +383,7 @@ final class SQLConnection
             }
             return new SQLStatement("INSERT INTO `PersistentHistoryChange` (`changedObjectID`, `changeType`, `tombstone`, `updatedProperties`, `transactionID`) VALUES (?, ?, ?, ?, ?)", new ArrayClass([$valueTransformer?->transformedValue($changedObjectID), $type, $valueTransformer?->transformedValue($tombstone), $valueTransformer?->transformedValue($updatedProperties), $transactionID]));
         })));
-        $this->execute($statement);
+        $this->executeAll($statement);
     }
 
     /**
@@ -510,13 +522,13 @@ final class SQLConnection
     public function writeCorrelationChangesFromTracker(SQLCorrelationTableUpdateTracker $tracker): void
     {
         if (($deletes = $tracker->deletes) && ($statement = $this->adapter?->newCorrelationDeleteStatementForRelationship($tracker->relationship, new ArrayClass($deletes)))) {
-            $this->execute($statement);
+            $this->executeAll($statement);
         }
         if (($inserts = $tracker->inserts) && ($statement = $this->adapter?->newCorrelationInsertStatementForRelationship($tracker->relationship, new ArrayClass($inserts)))) {
-            $this->execute($statement);
+            $this->executeAll($statement);
         }
         if (($reorders = $tracker->reorders) && ($statement = $this->adapter?->newCorrelationReorderStatementForRelationship($tracker->relationship, new ArrayClass($reorders)))) {
-            $this->execute($statement);
+            $this->executeAll($statement);
         }
     }
 
