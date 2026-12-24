@@ -189,6 +189,9 @@ final class EntityDescription extends ObjectClass implements IteratorAggregate, 
             $defaultSerializationKeys = $this->attributesByName->filter(fn(AttributeDescription $attribute): bool => !$attribute->isTransient)->keys;
             $defaultSerializationKeys->insertAt(ManagedObjectObjectIDKey, 0);
             $defaultSerializationKeys->insertAt(ManagedObjectEntityNameKey, 1);
+            if (!$this->isPersistentHistoryEntity) {
+                $defaultSerializationKeys->insertAt(ManagedObjectVersionKey, 2);
+            }
             return $this->defaultSerializationKeys = $defaultSerializationKeys;
         }
     }

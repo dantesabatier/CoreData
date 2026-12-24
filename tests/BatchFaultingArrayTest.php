@@ -28,6 +28,7 @@ use Sabatier\Foundation\URL;
 use Sabatier\Foundation\UUID;
 use const Sabatier\CoreData\ManagedObjectEntityNameKey;
 use const Sabatier\CoreData\ManagedObjectObjectIDKey;
+use const Sabatier\CoreData\ManagedObjectVersionKey;
 
 /**
  * @property int $n
@@ -256,7 +257,7 @@ final class BatchFaultingArrayTest extends TestCase
         $request->fetchBatchSize = 2;
         $request->serialization = new Dictionary(["n" => AttributeType::integer32]);
         $keys = new BatchFaultingArray($request, $this->context())->map(fn(Bead $bead): array => $bead->jsonSerialize()->keys->array)->array;
-        $this->assertSame(array_fill(0, 5, [ManagedObjectObjectIDKey, ManagedObjectEntityNameKey, "n"]), $keys, "every object, across batches, carries only the requested keys");
+        $this->assertSame(array_fill(0, 5, [ManagedObjectObjectIDKey, ManagedObjectEntityNameKey, ManagedObjectVersionKey, "n"]), $keys, "every object, across batches, carries only the requested keys");
     }
 
     /** @throws Exception */

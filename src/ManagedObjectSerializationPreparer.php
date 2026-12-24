@@ -42,6 +42,10 @@ final class ManagedObjectSerializationPreparer
         }
         $serializationKeys->insertAt(ManagedObjectObjectIDKey, 0);
         $serializationKeys->insertAt(ManagedObjectEntityNameKey, 1);
+        // The history entities have no version column.
+        if (!$object->entity->isPersistentHistoryEntity) {
+            $serializationKeys->insertAt(ManagedObjectVersionKey, 2);
+        }
         $this->serializationShapes[$object] = $serializationKeys;
         $object->faultingState = ManagedObjectFaultingStateStable;
     }
